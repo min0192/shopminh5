@@ -1,0 +1,1935 @@
+import React, { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  LayoutDashboard,
+  FolderKanban,
+  Database,
+  Wallet,
+  Users,
+  ShoppingBag,
+  Newspaper,
+  Settings as SettingsIcon,
+  Award,
+  ScrollText,
+  Plus,
+  Trash2,
+  Check,
+  X,
+  Lock,
+  Unlock,
+  Search,
+  LogOut,
+  Menu,
+  Moon,
+  Sun,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Shield,
+  Pencil,
+  Upload,
+} from 'lucide-react';
+import { apiFetch, formatVnd } from '../lib/api';
+import { useApp } from '../context/AppContext';
+
+type AdminTab =
+  | 'overview'
+  | 'catalog'
+  | 'stock'
+  | 'deposits'
+  | 'users'
+  | 'orders'
+  | 'news'
+  | 'settings'
+  | 'affiliate'
+  | 'logs';
+
+const TABS: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
+  { id: 'overview', label: 'Tổng quan', icon: <LayoutDashboard className="w-4 h-4" /> },
+  { id: 'catalog', label: 'Nhóm & Sản phẩm', icon: <FolderKanban className="w-4 h-4" /> },
+  { id: 'stock', label: 'Kho tài khoản', icon: <Database className="w-4 h-4" /> },
+  { id: 'deposits', label: 'Duyệt nạp tiền', icon: <Wallet className="w-4 h-4" /> },
+  { id: 'users', label: 'Người dùng', icon: <Users className="w-4 h-4" /> },
+  { id: 'orders', label: 'Đơn hàng', icon: <ShoppingBag className="w-4 h-4" /> },
+  { id: 'news', label: 'Tin tức', icon: <Newspaper className="w-4 h-4" /> },
+  { id: 'settings', label: 'Cài đặt Shop', icon: <SettingsIcon className="w-4 h-4" /> },
+  { id: 'affiliate', label: 'TTLK & Rút thưởng', icon: <Award className="w-4 h-4" /> },
+  { id: 'logs', label: 'Nhật ký Admin', icon: <ScrollText className="w-4 h-4" /> },
+];
+
+export const AdminPage: React.FC = () => {
+  const { user, refreshAuth, pushToast, refreshSettings, themeConfig, updateThemeConfig, logout } = useApp();
+  const navigate = useNavigate();
+
+  const [tab, setTab] = useState<AdminTab>('overview');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  // Admin Login Form (for direct /admin access when unauthenticated)
+  const [loginUser, setLoginUser] = useState('');
+  const [loginPass, setLoginPass] = useState('');
+  const [loginErr, setLoginErr] = useState('');
+
+  // Overview state
+  const [overview, setOverview] = useState<{
+    totalRevenue: number;
+    totalOrders: number;
+    totalUsers: number;
+    pendingDeposits: number;
+    availableStock: number;
+    recentLogs: Array<{ id: number; admin_username: string; action: string; target: string; detail: string; created_at: string }>;
+  } | null>(null);
+
+  // Catalog state
+  const [groups, setGroups] = useState<Array<{ id: number; name: string; has_search: number; sort: number }>>([]);
+  const [products, setProducts] = useState<
+    Array<{
+      id: number;
+      group_id: number;
+      group_name: string;
+      name: string;
+      slug: string;
+      price: number;
+      original_price: number;
+      image: string;
+      type: string;
+      account_type_default: string;
+      category_tag: string;
+      badge_text: string;
+      can_change_password: number;
+      description: string;
+      available_stock: number;
+      sold_stock: number;
+      sort: number;
+    }>
+  >([]);
+  const [newGroupName, setNewGroupName] = useState('');
+  const [newGroupSort, setNewGroupSort] = useState(5);
+  const [newProd, setNewProd] = useState({
+    group_id: 1,
+    name: '',
+    price: 50000,
+    type: 'account_select',
+    account_type_default: 'log',
+    category_tag: 'type1',
+    image: '/art/demo-acc.jpg',
+    badge_text: 'MỚI',
+    description: '',
+  });
+
+  // Stock state (5 fields: tài khoản|mật khẩu, ảnh, loại [reg, log, tui_mu], giá, Ghi chú)
+  const [selectedProdId, setSelectedProdId] = useState<number>(0);
+  const [stockFilterType, setStockFilterType] = useState<string>('');
+  const [stockItems, setStockItems] = useState<
+    Array<{
+      id: number;
+      item_code: string;
+      product_name?: string;
+      account_type: 'reg' | 'log' | 'tui_mu';
+      label: string;
+      rank_info: string;
+      price: number;
+      preview_image: string;
+      note: string;
+      status: string;
+      data_plain: string;
+      created_at: string;
+    }>
+  >([]);
+  const [singleAcc, setSingleAcc] = useState({
+    credentials: '',
+    previewImage: '/art/demo-acc.jpg',
+    accountType: 'log' as 'reg' | 'log' | 'tui_mu',
+    price: 500000,
+    note: 'Hỗ trợ góp 50% nhận acc chơi trước | Ấn thẳng vào ảnh để xem rõ hơn | Thông tin Đổi được Mật khẩu và số điện thoại',
+    rankInfo: 'Cao Thủ',
+    skinsCount: 150,
+    championsCount: 110,
+  });
+  const [bulkLines, setBulkLines] = useState('');
+  const [editingStock, setEditingStock] = useState<{
+    id: number;
+    credentials: string;
+    previewImage: string;
+    accountType: 'reg' | 'log' | 'tui_mu';
+    price: number;
+    note: string;
+  } | null>(null);
+
+  // Deposits state
+  const [deposits, setDeposits] = useState<
+    Array<{
+      id: number;
+      username: string;
+      method: string;
+      amount: number;
+      detail_plain: string;
+      status: string;
+      created_at: string;
+    }>
+  >([]);
+  const [depStatusFilter, setDepStatusFilter] = useState('');
+  const [depMethodFilter, setDepMethodFilter] = useState('');
+
+  // Users state
+  const [usersList, setUsersList] = useState<
+    Array<{ id: number; username: string; email: string; balance: number; role: string; status: string; created_at: string }>
+  >([]);
+  const [userSearch, setUserSearch] = useState('');
+  const [balanceDelta, setBalanceDelta] = useState<Record<number, string>>({});
+
+  // Orders state
+  const [ordersData, setOrdersData] = useState<{
+    accountOrders: Array<{ id: number; order_code: string; username: string; product_name: string; price: number; status: string; created_at: string }>;
+    serviceOrders: Array<{ id: number; order_code: string; username: string; product_name: string; target_info: string; price: number; status: string }>;
+    itemOrders: Array<{ id: number; order_code: string; username: string; product_name: string; quantity: number; target_info: string; price: number; status: string }>;
+  }>({ accountOrders: [], serviceOrders: [], itemOrders: [] });
+
+  // News state
+  const [articles, setArticles] = useState<Array<{ id: number; title: string; summary: string; body: string; thumbnail: string }>>([]);
+  const [newsForm, setNewsForm] = useState({ title: '', summary: '', body: '', thumbnail: '/art/news-security.svg' });
+
+  // Settings state
+  const [shopSettings, setShopSettings] = useState<Record<string, string>>({});
+
+  // Affiliate & Rewards state
+  const [affData, setAffData] = useState<{
+    rewards: Array<{ id: number; username: string; pool_type: string; reward_name: string; target_info: string; status: string }>;
+    payouts: Array<{ id: number; username: string; amount: number; receive_info: string; status: string }>;
+    affiliateRate: string;
+  }>({ rewards: [], payouts: [], affiliateRate: '5' });
+
+  // Logs state
+  const [logs, setLogs] = useState<Array<{ id: number; admin_username: string; action: string; target: string; detail: string; created_at: string }>>([]);
+  const [uploadingImg, setUploadingImg] = useState(false);
+  const [pendingAccFile, setPendingAccFile] = useState<{ file: File; previewUrl: string } | null>(null);
+  const [pendingEditFile, setPendingEditFile] = useState<{ file: File; previewUrl: string; previousUrl: string } | null>(null);
+  const [pendingBannerFile, setPendingBannerFile] = useState<{ file: File; previewUrl: string; previousUrl: string } | null>(null);
+  const [pendingSettingFiles, setPendingSettingFiles] = useState<Record<string, { file: File; previewUrl: string }>>({});
+
+  async function uploadImageFile(file: File): Promise<string | null> {
+    setUploadingImg(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Không đọc được file ảnh.'));
+        reader.readAsDataURL(file);
+      });
+      const res = await apiFetch<{ url: string; provider?: string }>('/api/admin/upload', {
+        method: 'POST',
+        body: JSON.stringify({ filename: file.name, dataUrl }),
+      });
+      pushToast('success', `Đã tải ảnh lên${res.provider ? ` (${res.provider})` : ''}!`);
+      return res.url;
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Lỗi tải ảnh.');
+      return null;
+    } finally {
+      setUploadingImg(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!user || user.role !== 'admin') return;
+    loadTab(tab);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, user]);
+
+  async function loadTab(currentTab: AdminTab) {
+    try {
+      if (currentTab === 'overview') {
+        setOverview(await apiFetch('/api/admin/overview'));
+      } else if (currentTab === 'catalog' || currentTab === 'stock') {
+        const res = await apiFetch<{ groups: typeof groups; products: typeof products }>('/api/admin/catalog');
+        setGroups(res.groups);
+        setProducts(res.products);
+        if (res.groups.length && !newProd.group_id) {
+          setNewProd((p) => ({ ...p, group_id: res.groups[0].id }));
+        }
+        if (currentTab === 'stock') {
+          const pid = selectedProdId;
+          const s = await apiFetch<{ items: typeof stockItems }>(`/api/admin/stock/${pid}`);
+          setStockItems(s.items);
+          if (!selectedProdId && res.products[0]) {
+            setSelectedProdId(res.products[0].id);
+          }
+        }
+      } else if (currentTab === 'deposits') {
+        const q = new URLSearchParams();
+        if (depStatusFilter) q.set('status', depStatusFilter);
+        if (depMethodFilter) q.set('method', depMethodFilter);
+        const res = await apiFetch<{ deposits: typeof deposits }>(`/api/admin/deposits?${q.toString()}`);
+        setDeposits(res.deposits);
+      } else if (currentTab === 'users') {
+        const res = await apiFetch<{ users: typeof usersList }>(`/api/admin/users?q=${encodeURIComponent(userSearch)}`);
+        setUsersList(res.users);
+      } else if (currentTab === 'orders') {
+        setOrdersData(await apiFetch('/api/admin/orders'));
+      } else if (currentTab === 'news') {
+        const res = await apiFetch<{ articles: typeof articles }>('/api/store/news');
+        setArticles(res.articles);
+      } else if (currentTab === 'settings') {
+        const res = await apiFetch<{ settings: Record<string, string> }>('/api/admin/settings');
+        setShopSettings(res.settings);
+      } else if (currentTab === 'affiliate') {
+        setAffData(await apiFetch('/api/admin/affiliate-and-rewards'));
+      } else if (currentTab === 'logs') {
+        const res = await apiFetch<{ logs: typeof logs }>('/api/admin/logs');
+        setLogs(res.logs);
+      }
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Lỗi tải dữ liệu admin.');
+    }
+  }
+
+  // Dedicated Admin Login Screen if not logged in
+  if (!user) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4 font-body">
+        <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-6 sm:p-8 space-y-5 text-white">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-blue-600 to-violet-600 flex items-center justify-center shadow-lg">
+              <Shield className="w-6 h-6" />
+            </div>
+            <div>
+              <h1 className="text-xl font-extrabold font-nav uppercase">CỔNG QUẢN TRỊ ADMIN</h1>
+              <p className="text-xs text-slate-400">Giao diện quản trị độc lập • Phân quyền vai trò</p>
+            </div>
+          </div>
+
+          {loginErr && (
+            <div className="p-3 rounded-xl bg-red-950/70 border border-red-700 text-red-300 text-xs font-semibold">
+              {loginErr}
+            </div>
+          )}
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setLoginErr('');
+              try {
+                const res = await apiFetch<{ user: { role: string } }>('/api/auth/login', {
+                  method: 'POST',
+                  body: JSON.stringify({ username: loginUser, password: loginPass }),
+                });
+                await refreshAuth();
+                if (res.user.role !== 'admin') {
+                  navigate('/home', { replace: true });
+                }
+              } catch (err) {
+                setLoginErr(err instanceof Error ? err.message : 'Đăng nhập thất bại.');
+              }
+            }}
+            className="space-y-3.5"
+          >
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">Tài khoản Admin</label>
+              <input
+                type="text"
+                required
+                value={loginUser}
+                onChange={(e) => setLoginUser(e.target.value)}
+                placeholder="admin"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-blue-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">Mật khẩu</label>
+              <input
+                type="password"
+                required
+                value={loginPass}
+                onChange={(e) => setLoginPass(e.target.value)}
+                placeholder="••••••••"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-blue-500"
+              />
+            </div>
+            <button
+              type="submit"
+              className="w-full py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 font-bold text-sm shadow-lg hover:brightness-110 cursor-pointer"
+            >
+              ĐĂNG NHẬP QUẢN TRỊ
+            </button>
+          </form>
+
+          <div className="flex items-center justify-between pt-2 border-t border-slate-800 text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                setLoginUser('admin');
+                setLoginPass('admin123');
+              }}
+              className="text-violet-400 hover:underline font-semibold cursor-pointer"
+            >
+              Điền nhanh demo (admin)
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/home')}
+              className="text-slate-400 hover:text-white cursor-pointer"
+            >
+              ← Về trang bán hàng
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Role Guard: Non-admin cannot access /admin
+  if (user.role !== 'admin') {
+    return (
+      <div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex items-center justify-center p-4 font-body">
+        <div className="bg-white dark:bg-slate-800 rounded-2xl p-8 text-center space-y-4 border border-red-300 max-w-md w-full shadow-xl">
+          <h2 className="text-xl font-bold text-red-600">403 — KHÔNG CÓ QUYỀN TRUY CẬP</h2>
+          <p className="text-sm text-slate-500">
+            Tài khoản <strong>{user.username}</strong> thuộc quyền Khách hàng, chỉ Quản trị viên mới được truy cập trang Admin.
+          </p>
+          <button
+            type="button"
+            onClick={() => navigate('/home', { replace: true })}
+            className="px-6 py-2.5 rounded-xl bg-[var(--primary-color)] text-white font-bold text-sm cursor-pointer"
+          >
+            Quay về Trang Chủ Shop
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const displayedStock = stockFilterType
+    ? stockItems.filter((s) => s.account_type === stockFilterType)
+    : stockItems;
+
+  return (
+    <div className="min-h-screen flex bg-slate-100 dark:bg-slate-950 text-slate-800 dark:text-slate-100 font-body">
+      {/* Dedicated Left Sidebar (Desktop) */}
+      <aside
+        className={`hidden lg:flex flex-col shrink-0 ${
+          sidebarCollapsed ? 'w-20' : 'w-64'
+        } bg-slate-900 text-slate-100 border-r border-slate-800 sticky top-0 h-screen transition-all duration-200`}
+      >
+        <div className="h-16 px-4 border-b border-slate-800 flex items-center justify-between">
+          <div className="flex items-center gap-2.5 overflow-hidden">
+            <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-600 to-violet-600 flex items-center justify-center shrink-0">
+              <Shield className="w-5 h-5 text-white" />
+            </span>
+            {!sidebarCollapsed && (
+              <div className="leading-tight">
+                <div className="font-nav font-extrabold text-sm tracking-wide text-white">ADMIN PANEL</div>
+                <div className="text-[10px] text-slate-400">PostgreSQL Store</div>
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed((v) => !v)}
+            className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+          >
+            {sidebarCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+          </button>
+        </div>
+
+        <nav className="flex-1 overflow-y-auto p-3 space-y-1">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              title={t.label}
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                tab === t.id
+                  ? 'bg-gradient-to-r from-blue-600 to-violet-600 text-white shadow-lg'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              <span className="shrink-0">{t.icon}</span>
+              {!sidebarCollapsed && <span className="truncate">{t.label}</span>}
+            </button>
+          ))}
+        </nav>
+
+        <div className="p-3 border-t border-slate-800 space-y-2">
+          <button
+            type="button"
+            onClick={async () => {
+              await logout();
+              navigate('/home', { replace: true });
+            }}
+            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold text-rose-400 hover:bg-rose-950/50 transition cursor-pointer"
+          >
+            <LogOut className="w-4 h-4 shrink-0" />
+            {!sidebarCollapsed && <span>Đăng xuất Admin</span>}
+          </button>
+        </div>
+      </aside>
+
+      {/* Mobile Sidebar Drawer */}
+      {mobileOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 lg:hidden flex"
+          onClick={() => setMobileOpen(false)}
+        >
+          <aside
+            className="w-64 bg-slate-900 text-slate-100 h-full p-4 flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+              <span className="font-nav font-extrabold text-sm">ADMIN PANEL</span>
+              <button type="button" onClick={() => setMobileOpen(false)} className="p-1 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <nav className="flex-1 overflow-y-auto py-3 space-y-1">
+              {TABS.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    setTab(t.id);
+                    setMobileOpen(false);
+                  }}
+                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold cursor-pointer ${
+                    tab === t.id ? 'bg-blue-600 text-white' : 'text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  {t.icon}
+                  <span>{t.label}</span>
+                </button>
+              ))}
+            </nav>
+            <button
+              type="button"
+              onClick={async () => {
+                await logout();
+                navigate('/home', { replace: true });
+              }}
+              className="flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-bold text-rose-400 hover:bg-rose-950/50 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" /> Đăng xuất
+            </button>
+          </aside>
+        </div>
+      )}
+
+      {/* Right Main Area */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Top Admin Header */}
+        <header className="h-16 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 flex items-center justify-between sticky top-0 z-30">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              className="lg:hidden p-2 rounded-lg bg-slate-100 dark:bg-slate-800 cursor-pointer"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div>
+              <h1 className="text-base sm:text-lg font-extrabold font-nav uppercase text-slate-900 dark:text-white">
+                {TABS.find((x) => x.id === tab)?.label}
+              </h1>
+              <p className="text-[11px] text-slate-400 hidden sm:block">
+                Chế độ quản trị độc lập (Admin chỉ truy cập trang quản trị)
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() =>
+                updateThemeConfig({ theme: themeConfig.theme === 'dark' ? 'light' : 'dark' })
+              }
+              className="w-9 h-9 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center cursor-pointer"
+              title="Đổi giao diện Sáng / Tối"
+            >
+              {themeConfig.theme === 'dark' ? (
+                <Sun className="w-4 h-4 text-amber-400" />
+              ) : (
+                <Moon className="w-4 h-4 text-slate-700" />
+              )}
+            </button>
+            <div className="px-3 py-1.5 rounded-full bg-violet-50 dark:bg-violet-950/60 border border-violet-200 dark:border-violet-800 text-xs font-bold text-violet-700 dark:text-violet-300">
+              Admin: {user.username}
+            </div>
+          </div>
+        </header>
+
+        {/* Admin Content Body */}
+        <main className="flex-1 p-4 sm:p-6 space-y-6">
+          {/* 1. OVERVIEW */}
+          {tab === 'overview' && overview && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+                {[
+                  { label: 'Doanh thu đơn hàng', val: formatVnd(overview.totalRevenue), color: 'text-emerald-600' },
+                  { label: 'Tổng đơn hàng', val: overview.totalOrders, color: 'text-blue-600' },
+                  { label: 'Thành viên', val: overview.totalUsers, color: 'text-violet-600' },
+                  { label: 'Nạp chờ duyệt', val: overview.pendingDeposits, color: 'text-amber-600' },
+                  { label: 'Acc còn trong kho', val: overview.availableStock, color: 'text-rose-600' },
+                ].map((stat, i) => (
+                  <div
+                    key={i}
+                    className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-sm"
+                  >
+                    <div className="text-xs text-slate-500">{stat.label}</div>
+                    <div className={`text-xl font-extrabold mt-1 ${stat.color}`}>{stat.val}</div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm">
+                <h3 className="font-nav font-bold mb-3">HOẠT ĐỘNG ADMIN GẦN NHẤT</h3>
+                <div className="space-y-2 text-xs">
+                  {overview.recentLogs.map((l) => (
+                    <div
+                      key={l.id}
+                      className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 flex flex-wrap justify-between gap-2"
+                    >
+                      <span>
+                        <strong className="text-blue-600 dark:text-blue-400">{l.admin_username}</strong> •{' '}
+                        <span className="font-semibold">{l.action}</span> ({l.target}): {l.detail}
+                      </span>
+                      <span className="text-slate-400">{String(l.created_at)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 2. CATALOG */}
+          {tab === 'catalog' && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 space-y-3">
+                  <h3 className="font-nav font-bold">THÊM NHÓM SẢN PHẨM</h3>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newGroupName}
+                      onChange={(e) => setNewGroupName(e.target.value)}
+                      placeholder="Tên nhóm..."
+                      className="flex-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                    />
+                    <input
+                      type="number"
+                      value={newGroupSort}
+                      onChange={(e) => setNewGroupSort(Number(e.target.value))}
+                      className="w-20 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!newGroupName.trim()) return;
+                        await apiFetch('/api/admin/groups', {
+                          method: 'POST',
+                          body: JSON.stringify({ name: newGroupName, sort: newGroupSort }),
+                        });
+                        setNewGroupName('');
+                        pushToast('success', 'Đã thêm nhóm!');
+                        loadTab('catalog');
+                      }}
+                      className="px-4 py-2 rounded-xl bg-blue-600 text-white font-bold text-xs flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" /> Thêm
+                    </button>
+                  </div>
+                  <div className="space-y-1.5 pt-2">
+                    {groups.map((g) => (
+                      <div
+                        key={g.id}
+                        className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800 flex items-center justify-between text-xs"
+                      >
+                        <span>
+                          <strong>#{g.sort}</strong> {g.name}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await apiFetch(`/api/admin/groups/${g.id}`, { method: 'DELETE' });
+                            pushToast('info', 'Đã xóa nhóm');
+                            loadTab('catalog');
+                          }}
+                          className="text-red-500 hover:underline cursor-pointer"
+                        >
+                          Xóa
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 space-y-3">
+                  <h3 className="font-nav font-bold">THÊM SẢN PHẨM / DANH MỤC</h3>
+                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                    <select
+                      value={newProd.group_id}
+                      onChange={(e) => setNewProd({ ...newProd, group_id: Number(e.target.value) })}
+                      className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    >
+                      {groups.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.name}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={newProd.account_type_default}
+                      onChange={(e) => setNewProd({ ...newProd, account_type_default: e.target.value })}
+                      className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    >
+                      <option value="log">Loại: LOG</option>
+                      <option value="reg">Loại: REG</option>
+                      <option value="tui_mu">Loại: Túi Mù</option>
+                    </select>
+                    <input
+                      type="text"
+                      placeholder="Tên sản phẩm..."
+                      value={newProd.name}
+                      onChange={(e) => setNewProd({ ...newProd, name: e.target.value })}
+                      className="col-span-2 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    />
+                    <input
+                      type="number"
+                      placeholder="Giá mặc định"
+                      value={newProd.price}
+                      onChange={(e) => setNewProd({ ...newProd, price: Number(e.target.value) })}
+                      className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    />
+                    <select
+                      value={newProd.type}
+                      onChange={(e) => setNewProd({ ...newProd, type: e.target.value })}
+                      className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    >
+                      <option value="account_select">Tài khoản tự chọn</option>
+                      <option value="blind_bag">Túi mù ngẫu nhiên</option>
+                      <option value="item">Vật phẩm</option>
+                      <option value="service">Dịch vụ</option>
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!newProd.name.trim()) return;
+                      await apiFetch('/api/admin/products', {
+                        method: 'POST',
+                        body: JSON.stringify(newProd),
+                      });
+                      setNewProd({ ...newProd, name: '' });
+                      pushToast('success', 'Đã thêm sản phẩm!');
+                      loadTab('catalog');
+                    }}
+                    className="w-full py-2.5 rounded-xl bg-blue-600 text-white font-bold text-xs cursor-pointer"
+                  >
+                    + TẠO SẢN PHẨM
+                  </button>
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
+                <table className="w-full text-xs sm:text-sm text-left">
+                  <thead className="bg-slate-50 dark:bg-slate-800 text-xs uppercase text-slate-500">
+                    <tr>
+                      <th className="px-4 py-3">Sản phẩm</th>
+                      <th className="px-4 py-3">Nhóm</th>
+                      <th className="px-4 py-3">Loại</th>
+                      <th className="px-4 py-3">Giá</th>
+                      <th className="px-4 py-3">Kho (Còn/Bán)</th>
+                      <th className="px-4 py-3">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {products.map((p) => (
+                      <tr key={p.id}>
+                        <td className="px-4 py-3 font-bold">
+                          <div>{p.name}</div>
+                          <div className="text-[11px] text-slate-400">/{p.slug}</div>
+                        </td>
+                        <td className="px-4 py-3 text-xs">{p.group_name}</td>
+                        <td className="px-4 py-3 text-xs uppercase font-semibold">{p.account_type_default}</td>
+                        <td className="px-4 py-3 font-bold text-blue-600">{formatVnd(p.price)}</td>
+                        <td className="px-4 py-3 text-xs">
+                          <span className="text-emerald-600 font-bold">{p.available_stock}</span> / {p.sold_stock}
+                        </td>
+                        <td className="px-4 py-3 flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedProdId(p.id);
+                              setTab('stock');
+                            }}
+                            className="px-2.5 py-1 rounded bg-blue-50 text-blue-600 font-bold text-xs cursor-pointer"
+                          >
+                            Mở kho
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await apiFetch(`/api/admin/products/${p.id}`, { method: 'DELETE' });
+                              pushToast('info', 'Đã xóa sản phẩm');
+                              loadTab('catalog');
+                            }}
+                            className="p-1 text-red-500 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* 3. STOCK MANAGEMENT (5 Fields: tài khoản|mật khẩu, ảnh, loại [reg,log,túi mù], giá, Ghi chú) */}
+          {tab === 'stock' && (
+            <div className="space-y-5">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                {/* Add Single Game Account */}
+                <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 space-y-3">
+                  <h3 className="font-nav font-bold text-sm uppercase text-blue-600">
+                    + THÊM 1 TÀI KHOẢN GAME (ĐẦY ĐỦ 5 TRƯỜNG)
+                  </h3>
+                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                    <div className="col-span-2">
+                      <label className="block font-bold mb-1">Danh mục sản phẩm</label>
+                      <select
+                        value={selectedProdId || products[0]?.id || 1}
+                        onChange={(e) => setSelectedProdId(Number(e.target.value))}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                      >
+                        {products.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="col-span-2">
+                      <label className="block font-bold mb-1">Tài khoản|Mật khẩu</label>
+                      <input
+                        type="text"
+                        value={singleAcc.credentials}
+                        onChange={(e) => setSingleAcc({ ...singleAcc, credentials: e.target.value })}
+                        placeholder="taikhoan|matkhau"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-bold mb-1">Loại tài khoản</label>
+                      <select
+                        value={singleAcc.accountType}
+                        onChange={(e) =>
+                          setSingleAcc({ ...singleAcc, accountType: e.target.value as 'reg' | 'log' | 'tui_mu' })
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                      >
+                        <option value="reg">reg</option>
+                        <option value="log">log</option>
+                        <option value="tui_mu">túi mù</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block font-bold mb-1">Giá (VNĐ)</label>
+                      <input
+                        type="number"
+                        value={singleAcc.price}
+                        onChange={(e) => setSingleAcc({ ...singleAcc, price: Number(e.target.value) })}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                      />
+                    </div>
+
+                    <div className="col-span-2 space-y-2">
+                      <label className="block font-bold mb-1">Ảnh</label>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={pendingAccFile ? pendingAccFile.file.name : singleAcc.previewImage}
+                          readOnly={Boolean(pendingAccFile)}
+                          onChange={(e) => setSingleAcc({ ...singleAcc, previewImage: e.target.value })}
+                          className="flex-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                        />
+                        <label className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold flex items-center gap-1.5 cursor-pointer shrink-0">
+                          <Upload className="w-3.5 h-3.5" /> Chọn ảnh
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,image/gif"
+                            className="hidden"
+                            disabled={uploadingImg}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (!file) return;
+                              if (pendingAccFile) URL.revokeObjectURL(pendingAccFile.previewUrl);
+                              const previewUrl = URL.createObjectURL(file);
+                              setPendingAccFile({ file, previewUrl });
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                      </div>
+                      {(pendingAccFile?.previewUrl || singleAcc.previewImage) && (
+                        <div className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 flex items-center gap-3">
+                          <img
+                            src={pendingAccFile?.previewUrl || singleAcc.previewImage}
+                            alt="Xem trước"
+                            className="w-32 h-20 object-cover rounded-lg border border-slate-300 dark:border-slate-600 shrink-0 bg-slate-950"
+                          />
+                          <div className="min-w-0 flex-1 text-xs font-medium text-slate-700 dark:text-slate-200 break-all line-clamp-2">
+                            {pendingAccFile ? pendingAccFile.file.name : singleAcc.previewImage}
+                          </div>
+                          {pendingAccFile && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                URL.revokeObjectURL(pendingAccFile.previewUrl);
+                                setPendingAccFile(null);
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-red-100 hover:bg-red-200 text-red-700 font-bold text-[11px] flex items-center gap-1 cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" /> Xóa ảnh
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="col-span-2">
+                      <label className="block font-bold mb-1">Ghi chú (ngăn cách thẻ bằng |)</label>
+                      <textarea
+                        rows={2}
+                        value={singleAcc.note}
+                        onChange={(e) => setSingleAcc({ ...singleAcc, note: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                      />
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={uploadingImg}
+                    onClick={async () => {
+                      const pid = selectedProdId || products[0]?.id;
+                      if (!pid) return;
+                      let finalImg = singleAcc.previewImage;
+                      if (pendingAccFile) {
+                        const uploadedUrl = await uploadImageFile(pendingAccFile.file);
+                        if (!uploadedUrl) return;
+                        finalImg = uploadedUrl;
+                        URL.revokeObjectURL(pendingAccFile.previewUrl);
+                        setPendingAccFile(null);
+                      }
+                      await apiFetch('/api/admin/stock/create', {
+                        method: 'POST',
+                        body: JSON.stringify({ productId: pid, ...singleAcc, previewImage: finalImg }),
+                      });
+                      setSingleAcc({ ...singleAcc, credentials: '', previewImage: finalImg });
+                      pushToast('success', 'Đã thêm tài khoản vào kho!');
+                      loadTab('stock');
+                    }}
+                    className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs cursor-pointer disabled:opacity-60"
+                  >
+                    {uploadingImg ? 'ĐANG ĐẨY ẢNH LÊN CLOUDINARY...' : '+ LƯU TÀI KHOẢN VÀO KHO'}
+                  </button>
+                </div>
+
+                {/* Bulk Import */}
+                <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 space-y-3 flex flex-col justify-between">
+                  <div className="space-y-3">
+                    <h3 className="font-nav font-bold text-sm uppercase">NHẬP KHO HÀNG LOẠT</h3>
+                    <p className="text-xs text-slate-500">
+                      Mỗi dòng 1 cặp <code>tài khoản|mật khẩu</code>, tự động dùng ảnh, loại, giá và ghi chú đang chọn bên trái.
+                    </p>
+                    <textarea
+                      rows={7}
+                      value={bulkLines}
+                      onChange={(e) => setBulkLines(e.target.value)}
+                      placeholder={'acc_demo_01|Pass@123\nacc_demo_02|Pass@456'}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={uploadingImg}
+                    onClick={async () => {
+                      const pid = selectedProdId || products[0]?.id;
+                      let finalImg = singleAcc.previewImage;
+                      if (pendingAccFile) {
+                        const uploadedUrl = await uploadImageFile(pendingAccFile.file);
+                        if (!uploadedUrl) return;
+                        finalImg = uploadedUrl;
+                        URL.revokeObjectURL(pendingAccFile.previewUrl);
+                        setPendingAccFile(null);
+                        setSingleAcc((prev) => ({ ...prev, previewImage: finalImg }));
+                      }
+                      const res = await apiFetch<{ count: number }>('/api/admin/stock/bulk', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                          productId: pid,
+                          lines: bulkLines,
+                          accountType: singleAcc.accountType,
+                          price: singleAcc.price,
+                          previewImage: finalImg,
+                          note: singleAcc.note,
+                        }),
+                      });
+                      setBulkLines('');
+                      pushToast('success', `Đã nhập ${res.count} tài khoản vào kho!`);
+                      loadTab('stock');
+                    }}
+                    className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer disabled:opacity-60"
+                  >
+                    {uploadingImg ? 'ĐANG ĐẨY ẢNH LÊN CLOUDINARY...' : 'NHẬP HÀNG LOẠT VÀO POSTGRESQL'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Filter & List Stock */}
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-bold">Lọc theo loại:</span>
+                    {[
+                      { id: '', label: 'Tất cả' },
+                      { id: 'reg', label: 'REG' },
+                      { id: 'log', label: 'LOG' },
+                      { id: 'tui_mu', label: 'TÚI MÙ' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setStockFilterType(opt.id)}
+                        className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer ${
+                          stockFilterType === opt.id
+                            ? 'bg-blue-600 text-white'
+                            : 'bg-slate-100 dark:bg-slate-800'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setSelectedProdId(0);
+                      const s = await apiFetch<{ items: typeof stockItems }>('/api/admin/stock/0');
+                      setStockItems(s.items);
+                    }}
+                    className="text-xs font-bold text-blue-600 hover:underline cursor-pointer"
+                  >
+                    Xem toàn bộ kho ({stockItems.length})
+                  </button>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-slate-50 dark:bg-slate-800 uppercase text-slate-500">
+                      <tr>
+                        <th className="px-3 py-2.5">Ảnh / Mã</th>
+                        <th className="px-3 py-2.5">Tài khoản|Mật khẩu</th>
+                        <th className="px-3 py-2.5">Loại</th>
+                        <th className="px-3 py-2.5">Giá</th>
+                        <th className="px-3 py-2.5">Ghi chú</th>
+                        <th className="px-3 py-2.5">Trạng thái</th>
+                        <th className="px-3 py-2.5">Thao tác</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {displayedStock.map((s) => (
+                        <tr key={s.id}>
+                          <td className="px-3 py-2.5 flex items-center gap-2">
+                            <img
+                              src={s.preview_image || '/art/demo-acc.jpg'}
+                              alt={s.item_code}
+                              className="w-12 h-8 rounded object-cover border border-slate-300"
+                            />
+                            <div>
+                              <div className="font-bold">#{s.item_code}</div>
+                              <div className="text-[10px] text-slate-400 line-clamp-1">{s.product_name}</div>
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5 font-mono text-emerald-700 dark:text-emerald-300">
+                            {s.data_plain}
+                          </td>
+                          <td className="px-3 py-2.5 uppercase font-bold">{s.account_type}</td>
+                          <td className="px-3 py-2.5 font-bold text-blue-600">{formatVnd(s.price)}</td>
+                          <td className="px-3 py-2.5 max-w-[200px] truncate" title={s.note}>
+                            {s.note}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <span
+                              className={`px-2 py-0.5 rounded-full font-bold ${
+                                s.status === 'available'
+                                  ? 'bg-emerald-100 text-emerald-700'
+                                  : 'bg-slate-200 text-slate-600'
+                              }`}
+                            >
+                              {s.status === 'available' ? 'Còn hàng' : 'Đã bán'}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2.5">
+                            {s.status === 'available' && (
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEditingStock({
+                                      id: s.id,
+                                      credentials: s.data_plain,
+                                      previewImage: s.preview_image,
+                                      accountType: s.account_type,
+                                      price: s.price,
+                                      note: s.note,
+                                    })
+                                  }
+                                  className="text-blue-600 cursor-pointer"
+                                  title="Sửa"
+                                >
+                                  <Pencil className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await apiFetch(`/api/admin/stock/${s.id}`, { method: 'DELETE' });
+                                    pushToast('info', 'Đã xóa khỏi kho');
+                                    loadTab('stock');
+                                  }}
+                                  className="text-red-500 cursor-pointer"
+                                  title="Xóa"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Edit Stock Modal */}
+              {editingStock && (
+                <div className="fixed inset-0 z-50 swal2-backdrop flex items-center justify-center p-4">
+                  <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl p-6 space-y-3 border border-slate-200 dark:border-slate-700 shadow-2xl text-xs">
+                    <h3 className="font-nav font-bold text-base">SỬA THÔNG TIN TÀI KHOẢN #{editingStock.id}</h3>
+                    <div>
+                      <label className="block font-bold mb-1">Tài khoản|Mật khẩu</label>
+                      <input
+                        type="text"
+                        value={editingStock.credentials}
+                        onChange={(e) => setEditingStock({ ...editingStock, credentials: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block font-bold mb-1">Loại</label>
+                        <select
+                          value={editingStock.accountType}
+                          onChange={(e) =>
+                            setEditingStock({
+                              ...editingStock,
+                              accountType: e.target.value as 'reg' | 'log' | 'tui_mu',
+                            })
+                          }
+                          className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                        >
+                          <option value="reg">reg</option>
+                          <option value="log">log</option>
+                          <option value="tui_mu">tui_mu</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-bold mb-1">Giá (VNĐ)</label>
+                        <input
+                          type="number"
+                          value={editingStock.price}
+                          onChange={(e) => setEditingStock({ ...editingStock, price: Number(e.target.value) })}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                        />
+                      </div>
+                    </div>
+                    <div className="space-y-2">
+                      <label className="block font-bold mb-1">Ảnh</label>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={pendingEditFile ? pendingEditFile.file.name : editingStock.previewImage}
+                          readOnly={Boolean(pendingEditFile)}
+                          onChange={(e) => setEditingStock({ ...editingStock, previewImage: e.target.value })}
+                          className="flex-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                        />
+                        <label className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold flex items-center gap-1 cursor-pointer shrink-0">
+                          <Upload className="w-3.5 h-3.5" /> Chọn ảnh
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,image/gif"
+                            className="hidden"
+                            disabled={uploadingImg}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (!file) return;
+                              if (pendingEditFile) URL.revokeObjectURL(pendingEditFile.previewUrl);
+                              const previewUrl = URL.createObjectURL(file);
+                              setPendingEditFile({
+                                file,
+                                previewUrl,
+                                previousUrl: pendingEditFile?.previousUrl || editingStock.previewImage,
+                              });
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                      </div>
+                      {(pendingEditFile?.previewUrl || editingStock.previewImage) && (
+                        <div className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 flex items-center gap-3">
+                          <img
+                            src={pendingEditFile?.previewUrl || editingStock.previewImage}
+                            alt="Xem trước"
+                            className="w-28 h-16 object-cover rounded-lg border border-slate-300 shrink-0 bg-slate-950"
+                          />
+                          <div className="flex-1 min-w-0 text-xs text-slate-700 dark:text-slate-200 break-all line-clamp-2">
+                            {pendingEditFile ? pendingEditFile.file.name : editingStock.previewImage}
+                          </div>
+                          {pendingEditFile && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                URL.revokeObjectURL(pendingEditFile.previewUrl);
+                                setPendingEditFile(null);
+                              }}
+                              className="px-2 py-1 rounded-lg bg-red-100 hover:bg-red-200 text-red-700 font-bold text-[11px] flex items-center gap-1 cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3 h-3" /> Xóa
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    <div>
+                      <label className="block font-bold mb-1">Ghi chú</label>
+                      <textarea
+                        rows={2}
+                        value={editingStock.note}
+                        onChange={(e) => setEditingStock({ ...editingStock, note: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                      />
+                    </div>
+                    <div className="flex gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (pendingEditFile) {
+                            URL.revokeObjectURL(pendingEditFile.previewUrl);
+                            setPendingEditFile(null);
+                          }
+                          setEditingStock(null);
+                        }}
+                        className="flex-1 py-2 rounded-xl border border-slate-300 font-bold cursor-pointer"
+                      >
+                        Hủy
+                      </button>
+                      <button
+                        type="button"
+                        disabled={uploadingImg}
+                        onClick={async () => {
+                          let finalImg = editingStock.previewImage;
+                          if (pendingEditFile) {
+                            const uploadedUrl = await uploadImageFile(pendingEditFile.file);
+                            if (!uploadedUrl) return;
+                            finalImg = uploadedUrl;
+                            URL.revokeObjectURL(pendingEditFile.previewUrl);
+                            setPendingEditFile(null);
+                          }
+                          await apiFetch(`/api/admin/stock/${editingStock.id}`, {
+                            method: 'PUT',
+                            body: JSON.stringify({ ...editingStock, previewImage: finalImg }),
+                          });
+                          setEditingStock(null);
+                          pushToast('success', 'Đã cập nhật tài khoản!');
+                          loadTab('stock');
+                        }}
+                        className="flex-1 py-2 rounded-xl bg-blue-600 text-white font-bold cursor-pointer disabled:opacity-60"
+                      >
+                        {uploadingImg ? 'Đang tải ảnh...' : 'Lưu thay đổi'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 4. DEPOSITS */}
+          {tab === 'deposits' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap gap-2">
+                <select
+                  value={depStatusFilter}
+                  onChange={(e) => {
+                    setDepStatusFilter(e.target.value);
+                    setTimeout(() => loadTab('deposits'), 0);
+                  }}
+                  className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                >
+                  <option value="">Tất cả trạng thái</option>
+                  <option value="pending">Chờ duyệt</option>
+                  <option value="approved">Đã duyệt</option>
+                  <option value="rejected">Từ chối</option>
+                  <option value="expired">Hết hạn</option>
+                </select>
+                <select
+                  value={depMethodFilter}
+                  onChange={(e) => {
+                    setDepMethodFilter(e.target.value);
+                    setTimeout(() => loadTab('deposits'), 0);
+                  }}
+                  className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                >
+                  <option value="">Tất cả phương thức</option>
+                  <option value="bank">Ngân hàng (VietQR)</option>
+                  <option value="perfect_money">Perfect Money</option>
+                </select>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
+                <table className="w-full text-xs sm:text-sm text-left">
+                  <thead className="bg-slate-50 dark:bg-slate-800 text-xs uppercase text-slate-500">
+                    <tr>
+                      <th className="px-4 py-3">User</th>
+                      <th className="px-4 py-3">Phương thức</th>
+                      <th className="px-4 py-3">Số tiền</th>
+                      <th className="px-4 py-3">Nội dung CK / Chi tiết</th>
+                      <th className="px-4 py-3">Trạng thái</th>
+                      <th className="px-4 py-3">Duyệt</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {deposits.map((d) => (
+                      <tr key={d.id}>
+                        <td className="px-4 py-3 font-bold">{d.username}</td>
+                        <td className="px-4 py-3">
+                          {d.method === 'bank'
+                            ? 'Ngân hàng (VIB)'
+                            : d.method === 'perfect_money'
+                            ? 'Perfect Money'
+                            : 'Thẻ cào'}
+                        </td>
+                        <td className="px-4 py-3 font-bold text-blue-600">{formatVnd(d.amount)}</td>
+                        <td className="px-4 py-3 font-mono text-xs">{d.detail_plain}</td>
+                        <td className="px-4 py-3">
+                          <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-slate-100 dark:bg-slate-800 uppercase">
+                            {d.status}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3">
+                          {d.status === 'pending' && (
+                            <div className="flex gap-1.5">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await apiFetch(`/api/admin/deposits/${d.id}/decision`, {
+                                    method: 'POST',
+                                    body: JSON.stringify({ decision: 'approved' }),
+                                  });
+                                  pushToast('success', 'Đã duyệt nạp và cộng số dư!');
+                                  loadTab('deposits');
+                                }}
+                                className="p-1.5 rounded-lg bg-emerald-600 text-white cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await apiFetch(`/api/admin/deposits/${d.id}/decision`, {
+                                    method: 'POST',
+                                    body: JSON.stringify({ decision: 'rejected', adminNote: 'Thẻ sai hoặc không hợp lệ' }),
+                                  });
+                                  pushToast('info', 'Đã từ chối yêu cầu nạp.');
+                                  loadTab('deposits');
+                                }}
+                                className="p-1.5 rounded-lg bg-red-600 text-white cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* 5. USERS */}
+          {tab === 'users' && (
+            <div className="space-y-4">
+              <div className="flex gap-2 max-w-md">
+                <input
+                  type="text"
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                  placeholder="Tìm theo username hoặc email..."
+                  className="flex-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={() => loadTab('users')}
+                  className="px-4 py-2 rounded-xl bg-blue-600 text-white font-bold text-xs flex items-center gap-1 cursor-pointer"
+                >
+                  <Search className="w-4 h-4" /> Tìm
+                </button>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
+                <table className="w-full text-xs sm:text-sm text-left">
+                  <thead className="bg-slate-50 dark:bg-slate-800 text-xs uppercase text-slate-500">
+                    <tr>
+                      <th className="px-4 py-3">Tài khoản</th>
+                      <th className="px-4 py-3">Vai trò</th>
+                      <th className="px-4 py-3">Số dư</th>
+                      <th className="px-4 py-3">Điều chỉnh số dư (+/-)</th>
+                      <th className="px-4 py-3">Trạng thái</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {usersList.map((u) => (
+                      <tr key={u.id}>
+                        <td className="px-4 py-3 font-bold">
+                          {u.username}
+                          <div className="text-[11px] font-normal text-slate-400">{u.email}</div>
+                        </td>
+                        <td className="px-4 py-3 uppercase text-xs font-bold">{u.role}</td>
+                        <td className="px-4 py-3 font-bold text-blue-600">{formatVnd(u.balance)}</td>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              placeholder="+100000 hoặc -50000"
+                              value={balanceDelta[u.id] || ''}
+                              onChange={(e) => setBalanceDelta({ ...balanceDelta, [u.id]: e.target.value })}
+                              className="w-36 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                            />
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const delta = Number(balanceDelta[u.id]);
+                                if (!delta) return;
+                                await apiFetch(`/api/admin/users/${u.id}/adjust-balance`, {
+                                  method: 'POST',
+                                  body: JSON.stringify({ delta, reason: 'Admin chỉnh tay' }),
+                                });
+                                setBalanceDelta({ ...balanceDelta, [u.id]: '' });
+                                pushToast('success', 'Đã cập nhật số dư & ghi log!');
+                                loadTab('users');
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-blue-600 text-white text-xs font-bold cursor-pointer"
+                            >
+                              Lưu
+                            </button>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await apiFetch(`/api/admin/users/${u.id}/toggle-status`, { method: 'POST' });
+                              loadTab('users');
+                            }}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold cursor-pointer ${
+                              u.status === 'active'
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : 'bg-red-100 text-red-700'
+                            }`}
+                          >
+                            {u.status === 'active' ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                            {u.status}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* 6. ORDERS */}
+          {tab === 'orders' && (
+            <div className="space-y-6">
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 overflow-x-auto">
+                <h3 className="font-nav font-bold mb-3">ĐƠN DỊCH VỤ & VẬT PHẨM</h3>
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 dark:bg-slate-800 uppercase text-slate-500">
+                    <tr>
+                      <th className="px-3 py-2">Mã</th>
+                      <th className="px-3 py-2">User</th>
+                      <th className="px-3 py-2">Tên</th>
+                      <th className="px-3 py-2">Thông tin</th>
+                      <th className="px-3 py-2">Trạng thái</th>
+                      <th className="px-3 py-2">Cập nhật</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {ordersData.serviceOrders.map((o) => (
+                      <tr key={`sv-${o.id}`}>
+                        <td className="px-3 py-2 font-bold">{o.order_code}</td>
+                        <td className="px-3 py-2">{o.username}</td>
+                        <td className="px-3 py-2">{o.product_name}</td>
+                        <td className="px-3 py-2">{o.target_info}</td>
+                        <td className="px-3 py-2 font-bold uppercase">{o.status}</td>
+                        <td className="px-3 py-2">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await apiFetch(`/api/admin/service-orders/${o.id}/status`, {
+                                method: 'POST',
+                                body: JSON.stringify({ status: 'completed', adminNote: 'Hoàn tất' }),
+                              });
+                              loadTab('orders');
+                            }}
+                            className="px-2 py-1 rounded bg-emerald-600 text-white cursor-pointer"
+                          >
+                            Hoàn tất
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    {ordersData.itemOrders.map((o) => (
+                      <tr key={`it-${o.id}`}>
+                        <td className="px-3 py-2 font-bold">{o.order_code}</td>
+                        <td className="px-3 py-2">{o.username}</td>
+                        <td className="px-3 py-2">
+                          {o.product_name} (x{o.quantity})
+                        </td>
+                        <td className="px-3 py-2">{o.target_info}</td>
+                        <td className="px-3 py-2 font-bold uppercase">{o.status}</td>
+                        <td className="px-3 py-2">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await apiFetch(`/api/admin/item-orders/${o.id}/status`, {
+                                method: 'POST',
+                                body: JSON.stringify({ status: 'completed' }),
+                              });
+                              loadTab('orders');
+                            }}
+                            className="px-2 py-1 rounded bg-emerald-600 text-white cursor-pointer"
+                          >
+                            Hoàn tất
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 overflow-x-auto">
+                <h3 className="font-nav font-bold mb-3">ĐƠN TÀI KHOẢN ĐÃ BÁN</h3>
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 dark:bg-slate-800 uppercase text-slate-500">
+                    <tr>
+                      <th className="px-3 py-2">Mã</th>
+                      <th className="px-3 py-2">Người mua</th>
+                      <th className="px-3 py-2">Sản phẩm</th>
+                      <th className="px-3 py-2">Giá</th>
+                      <th className="px-3 py-2">Thời gian</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {ordersData.accountOrders.map((o) => (
+                      <tr key={o.id}>
+                        <td className="px-3 py-2 font-bold">{o.order_code}</td>
+                        <td className="px-3 py-2">{o.username}</td>
+                        <td className="px-3 py-2">{o.product_name}</td>
+                        <td className="px-3 py-2 font-bold text-red-600">{formatVnd(o.price)}</td>
+                        <td className="px-3 py-2 text-slate-400">{String(o.created_at)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* 7. NEWS */}
+          {tab === 'news' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 space-y-3">
+                <h3 className="font-nav font-bold">ĐĂNG BÀI TIN TỨC MỚI</h3>
+                <input
+                  type="text"
+                  placeholder="Tiêu đề bài viết..."
+                  value={newsForm.title}
+                  onChange={(e) => setNewsForm({ ...newsForm, title: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                />
+                <input
+                  type="text"
+                  placeholder="Tóm tắt ngắn..."
+                  value={newsForm.summary}
+                  onChange={(e) => setNewsForm({ ...newsForm, summary: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                />
+                <textarea
+                  rows={4}
+                  placeholder="Nội dung chi tiết..."
+                  value={newsForm.body}
+                  onChange={(e) => setNewsForm({ ...newsForm, body: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await apiFetch('/api/admin/news', { method: 'POST', body: JSON.stringify(newsForm) });
+                    setNewsForm({ ...newsForm, title: '', summary: '', body: '' });
+                    pushToast('success', 'Đã đăng bài viết!');
+                    loadTab('news');
+                  }}
+                  className="w-full py-2.5 rounded-xl bg-blue-600 text-white font-bold text-xs cursor-pointer"
+                >
+                  ĐĂNG BÀI VIẾT
+                </button>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 space-y-2">
+                <h3 className="font-nav font-bold">DANH SÁCH BÀI VIẾT</h3>
+                {articles.map((a) => (
+                  <div
+                    key={a.id}
+                    className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 flex items-center justify-between text-xs"
+                  >
+                    <span className="font-bold line-clamp-1">{a.title}</span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiFetch(`/api/admin/news/${a.id}`, { method: 'DELETE' });
+                        loadTab('news');
+                      }}
+                      className="text-red-500 cursor-pointer"
+                    >
+                      Xóa
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 8. SETTINGS */}
+          {tab === 'settings' && (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 space-y-4">
+              <h3 className="font-nav font-bold text-lg">CÀI ĐẶT NHẬN DIỆN & ZALO TRẢ GÓP</h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                {[
+                  { key: 'shop_name', label: 'Tên Shop' },
+                  { key: 'logo_text', label: 'Chữ Logo' },
+                  { key: 'banner_image', label: 'Ảnh Banner trang chủ (URL)' },
+                  { key: 'log_tier_image_duoi_1tr', label: 'Ảnh/GIF mục ACC LOG DƯỚI 1TR' },
+                  { key: 'log_tier_image_1tr_3tr', label: 'Ảnh/GIF mục ACC LOG 1TR - 3TR' },
+                  { key: 'log_tier_image_3tr_5tr', label: 'Ảnh/GIF mục ACC LOG 3TR - 5TR' },
+                  { key: 'log_tier_image_tren_5tr', label: 'Ảnh/GIF mục ACC LOG TRÊN 5TR' },
+                  { key: 'shop_tagline', label: 'Khẩu hiệu Footer' },
+                  { key: 'zalo_number', label: 'Hotline / Số Zalo hỗ trợ' },
+                  { key: 'zalo_link', label: 'Link Zalo (nút Liên hệ trả góp)' },
+                  { key: 'facebook_link', label: 'Link Facebook' },
+                  { key: 'community_link', label: 'Link Box săn acc đẹp' },
+                  { key: 'change_pass_guide_link', label: 'Link Đổi mật khẩu acc' },
+                  { key: 'support_hours', label: 'Giờ hỗ trợ' },
+                  { key: 'bank_name', label: 'Tên Ngân hàng nhận tiền' },
+                  { key: 'bank_bin', label: 'Mã BIN VietQR (VIB là 970441)' },
+                  { key: 'bank_account_no', label: 'Số tài khoản VIB' },
+                  { key: 'bank_account_name', label: 'Tên chủ tài khoản VIB (không dấu)' },
+                  { key: 'bank_webhook_token', label: 'Token Webhook SePay/Casso (tuỳ chọn)' },
+                  { key: 'pm_account', label: 'Ví Perfect Money nhận tiền' },
+                  { key: 'min_deposit_vnd', label: 'Nạp tối thiểu (VNĐ)' },
+                  { key: 'marquee_announce', label: 'Chữ chạy Thông Báo' },
+                  { key: 'popup_content', label: 'Nội dung Popup trang chủ' },
+                ].map((field) => {
+                  const isImageField =
+                    field.key === 'banner_image' || field.key.startsWith('log_tier_image_');
+                  const staged =
+                    field.key === 'banner_image'
+                      ? pendingBannerFile
+                      : pendingSettingFiles[field.key];
+                  const previewSrc = staged?.previewUrl || shopSettings[field.key];
+
+                  return (
+                    <div key={field.key} className="space-y-1.5">
+                      <label className="block font-bold">{field.label}</label>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={staged ? staged.file.name : shopSettings[field.key] || ''}
+                          readOnly={Boolean(staged)}
+                          onChange={(e) => setShopSettings({ ...shopSettings, [field.key]: e.target.value })}
+                          className="flex-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                        />
+                        {isImageField && (
+                          <>
+                            <label className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold flex items-center gap-1 cursor-pointer shrink-0">
+                              <Upload className="w-3.5 h-3.5" /> Chọn ảnh
+                              <input
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp,image/gif"
+                                className="hidden"
+                                disabled={uploadingImg}
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0];
+                                  if (!file) return;
+                                  const previewUrl = URL.createObjectURL(file);
+                                  if (field.key === 'banner_image') {
+                                    if (pendingBannerFile) URL.revokeObjectURL(pendingBannerFile.previewUrl);
+                                    setPendingBannerFile({
+                                      file,
+                                      previewUrl,
+                                      previousUrl: shopSettings.banner_image || '',
+                                    });
+                                  } else {
+                                    setPendingSettingFiles((prev) => {
+                                      if (prev[field.key]) URL.revokeObjectURL(prev[field.key].previewUrl);
+                                      return { ...prev, [field.key]: { file, previewUrl } };
+                                    });
+                                  }
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
+                            {staged && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  URL.revokeObjectURL(staged.previewUrl);
+                                  if (field.key === 'banner_image') {
+                                    setPendingBannerFile(null);
+                                  } else {
+                                    setPendingSettingFiles((prev) => {
+                                      const next = { ...prev };
+                                      delete next[field.key];
+                                      return next;
+                                    });
+                                  }
+                                }}
+                                className="px-2.5 py-2 rounded-xl bg-red-100 text-red-700 font-bold cursor-pointer shrink-0"
+                              >
+                                Xóa
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                      {isImageField && previewSrc && (
+                        <img
+                          src={previewSrc}
+                          alt={field.label}
+                          className="h-16 w-28 object-cover rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-950"
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                disabled={uploadingImg}
+                onClick={async () => {
+                  const updatedSettings = { ...shopSettings };
+                  if (pendingBannerFile) {
+                    const uploadedUrl = await uploadImageFile(pendingBannerFile.file);
+                    if (!uploadedUrl) return;
+                    updatedSettings.banner_image = uploadedUrl;
+                    URL.revokeObjectURL(pendingBannerFile.previewUrl);
+                    setPendingBannerFile(null);
+                  }
+                  for (const [k, entry] of Object.entries(pendingSettingFiles)) {
+                    const uploadedUrl = await uploadImageFile(entry.file);
+                    if (!uploadedUrl) return;
+                    updatedSettings[k] = uploadedUrl;
+                    URL.revokeObjectURL(entry.previewUrl);
+                  }
+                  setPendingSettingFiles({});
+                  setShopSettings(updatedSettings);
+                  await apiFetch('/api/admin/settings', {
+                    method: 'PUT',
+                    body: JSON.stringify({ settings: updatedSettings }),
+                  });
+                  await refreshSettings();
+                  pushToast('success', 'Đã lưu cấu hình shop!');
+                }}
+                className="px-6 py-2.5 rounded-xl bg-blue-600 text-white font-bold text-sm cursor-pointer disabled:opacity-60"
+              >
+                {uploadingImg ? 'ĐANG ĐẨY ẢNH...' : 'LƯU CÀI ĐẶT'}
+              </button>
+            </div>
+          )}
+
+          {/* 9. AFFILIATE & REWARDS */}
+          {tab === 'affiliate' && (
+            <div className="space-y-6">
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 flex items-center gap-3">
+                <label className="text-xs font-bold">Tỉ lệ hoa hồng (%):</label>
+                <input
+                  type="number"
+                  value={affData.affiliateRate}
+                  onChange={(e) => setAffData({ ...affData, affiliateRate: e.target.value })}
+                  className="w-24 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await apiFetch('/api/admin/settings', {
+                      method: 'PUT',
+                      body: JSON.stringify({ settings: { affiliate_rate_percent: affData.affiliateRate } }),
+                    });
+                    pushToast('success', 'Đã cập nhật % hoa hồng!');
+                  }}
+                  className="px-4 py-1.5 rounded-xl bg-blue-600 text-white font-bold text-xs cursor-pointer"
+                >
+                  Lưu tỉ lệ
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 space-y-2">
+                  <h3 className="font-nav font-bold">DUYỆT RÚT THƯỞNG</h3>
+                  {affData.rewards.map((r) => (
+                    <div
+                      key={r.id}
+                      className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 flex items-center justify-between text-xs"
+                    >
+                      <div>
+                        <div className="font-bold">
+                          {r.username} — {r.reward_name}
+                        </div>
+                        <div className="text-slate-400">{r.target_info}</div>
+                      </div>
+                      {r.status === 'pending' ? (
+                        <div className="flex gap-1">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await apiFetch(`/api/admin/rewards/${r.id}/decision`, {
+                                method: 'POST',
+                                body: JSON.stringify({ decision: 'approved' }),
+                              });
+                              loadTab('affiliate');
+                            }}
+                            className="px-2 py-1 rounded bg-emerald-600 text-white cursor-pointer"
+                          >
+                            Duyệt
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await apiFetch(`/api/admin/rewards/${r.id}/decision`, {
+                                method: 'POST',
+                                body: JSON.stringify({ decision: 'rejected' }),
+                              });
+                              loadTab('affiliate');
+                            }}
+                            className="px-2 py-1 rounded bg-red-600 text-white cursor-pointer"
+                          >
+                            Từ chối
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="font-bold uppercase">{r.status}</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 space-y-2">
+                  <h3 className="font-nav font-bold">DUYỆT RÚT HOA HỒNG</h3>
+                  {affData.payouts.map((p) => (
+                    <div
+                      key={p.id}
+                      className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 flex items-center justify-between text-xs"
+                    >
+                      <div>
+                        <div className="font-bold">
+                          {p.username} — {formatVnd(p.amount)}
+                        </div>
+                        <div className="text-slate-400">{p.receive_info}</div>
+                      </div>
+                      {p.status === 'pending' ? (
+                        <div className="flex gap-1">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await apiFetch(`/api/admin/affiliate-payouts/${p.id}/decision`, {
+                                method: 'POST',
+                                body: JSON.stringify({ decision: 'approved' }),
+                              });
+                              loadTab('affiliate');
+                            }}
+                            className="px-2 py-1 rounded bg-emerald-600 text-white cursor-pointer"
+                          >
+                            Duyệt
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await apiFetch(`/api/admin/affiliate-payouts/${p.id}/decision`, {
+                                method: 'POST',
+                                body: JSON.stringify({ decision: 'rejected' }),
+                              });
+                              loadTab('affiliate');
+                            }}
+                            className="px-2 py-1 rounded bg-red-600 text-white cursor-pointer"
+                          >
+                            Từ chối
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="font-bold uppercase">{p.status}</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 10. AUDIT LOGS */}
+          {tab === 'logs' && (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 dark:bg-slate-800 uppercase text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">Thời gian</th>
+                    <th className="px-4 py-3">Admin</th>
+                    <th className="px-4 py-3">Hành động</th>
+                    <th className="px-4 py-3">Đối tượng</th>
+                    <th className="px-4 py-3">Chi tiết</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {logs.map((l) => (
+                    <tr key={l.id}>
+                      <td className="px-4 py-2.5 text-slate-400">{String(l.created_at)}</td>
+                      <td className="px-4 py-2.5 font-bold">{l.admin_username}</td>
+                      <td className="px-4 py-2.5 font-semibold text-blue-600">{l.action}</td>
+                      <td className="px-4 py-2.5">{l.target}</td>
+                      <td className="px-4 py-2.5">{l.detail}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+};

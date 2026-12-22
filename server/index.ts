@@ -1,0 +1,1810 @@
+import express, { type NextFunction, type Request, type Response } from 'express';
+import cookieParser from 'cookie-parser';
+import crypto from 'node:crypto';
+import { db } from './db.ts';
+import {
+  checkRateLimit,
+  decryptSensitive,
+  encryptSensitive,
+  generateCsrfToken,
+  hashPassword,
+  maskUsername,
+  resetRateLimit,
+  signSession,
+  slugify,
+  verifyPassword,
+  verifySession,
+} from './security.ts';
+
+interface AuthUser {
+  id: number;
+  username: string;
+  email: string;
+  balance: number;
+  commission_balance: number;
+  role: 'member' | 'admin';
+  ref_code: string;
+  status: 'active' | 'locked';
+  created_at: string;
+}
+
+declare global {
+  namespace Express {
+    interface Request {
+      user?: AuthUser | null;
+    }
+  }
+}
+
+const app = express();
+app.set('trust proxy', true);
+
+app.use(express.json({ limit: '10mb' }));
+app.use(cookieParser());
+
+// Attach authenticated user from signed HttpOnly cookie
+app.use(async (req: Request, _res: Response, next: NextFunction) => {
+  try {
+    const token = req.cookies?.shop_session as string | undefined;
+    const payload = verifySession(token);
+    if (payload) {
+      const user = await db.queryOne<AuthUser>(
+        `SELECT id, username, email, balance, commission_balance, role, ref_code, status, created_at
+         FROM users WHERE id = $1`,
+        [payload.uid]
+      );
+      req.user = user && user.status === 'active' ? user : null;
+    } else {
+      req.user = null;
+    }
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
+
+// CSRF protection for mutating API requests (webhooks verify their own bearer/apikey secret)
+app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method) || req.path.startsWith('/webhooks/')) {
+    return next();
+  }
+  const cookieToken = req.cookies?.csrf_token as string | undefined;
+  const headerToken = req.headers['x-csrf-token'] as string | undefined;
+  if (!cookieToken || !headerToken || cookieToken !== headerToken) {
+    return res.status(403).json({ error: 'CSRF token không hợp lệ. Vui lòng tải lại trang.' });
+  }
+  next();
+});
+
+function requireAuth(req: Request, res: Response, next: NextFunction) {
+  if (!req.user) {
+    return res.status(401).json({ error: 'Vui lòng đăng nhập để tiếp tục.' });
+  }
+  next();
+}
+
+function requireAdmin(req: Request, res: Response, next: NextFunction) {
+  if (!req.user) {
+    return res.status(401).json({ error: 'Chưa đăng nhập.' });
+  }
+  if (req.user.role !== 'admin') {
+    return res.status(403).json({ error: 'Bạn không có quyền truy cập trang quản trị.' });
+  }
+  next();
+}
+
+async function getAllSettings(): Promise<Record<string, string>> {
+  const { rows } = await db.query<{ key: string; value: string }>(`SELECT key, value FROM settings`);
+  const map: Record<string, string> = {};
+  for (const r of rows) map[r.key] = r.value;
+  return map;
+}
+
+async function logAdmin(admin: AuthUser, action: string, target: string, detail: string) {
+  await db.query(
+    `INSERT INTO admin_logs (admin_id, admin_username, action, target, detail) VALUES ($1, $2, $3, $4, $5)`,
+    [admin.id, admin.username, action, target, detail]
+  );
+}
+
+// ---------------- AUTH ROUTES ----------------
+
+app.get('/api/auth/csrf', (req: Request, res: Response) => {
+  let token = req.cookies?.csrf_token as string | undefined;
+  if (!token) {
+    token = generateCsrfToken();
+    res.cookie('csrf_token', token, {
+      httpOnly: false,
+      sameSite: 'lax',
+      path: '/',
+    });
+  }
+  res.json({ csrfToken: token });
+});
+
+app.get('/api/auth/me', (req: Request, res: Response) => {
+  res.json({ user: req.user ?? null });
+});
+
+app.post('/api/auth/register', async (req: Request, res: Response) => {
+  const { username, password, email = '', refCode = '' } = req.body ?? {};
+  const cleanUser = String(username || '').trim();
+  const cleanPass = String(password || '');
+  if (!/^[a-zA-Z0-9_]{4,24}$/.test(cleanUser)) {
+    return res.status(400).json({ error: 'Tên tài khoản phải từ 4-24 ký tự (chữ, số, dấu gạch dưới).' });
+  }
+  if (cleanPass.length < 6) {
+    return res.status(400).json({ error: 'Mật khẩu phải có ít nhất 6 ký tự.' });
+  }
+  const existing = await db.queryOne(`SELECT id FROM users WHERE LOWER(username) = LOWER($1)`, [cleanUser]);
+  if (existing) {
+    return res.status(409).json({ error: 'Tên tài khoản đã tồn tại.' });
+  }
+
+  let referredBy: number | null = null;
+  if (refCode) {
+    const refUser = await db.queryOne<{ id: number }>(
+      `SELECT id FROM users WHERE UPPER(ref_code) = UPPER($1)`,
+      [String(refCode).trim()]
+    );
+    if (refUser) referredBy = refUser.id;
+  }
+
+  const newRefCode = `${cleanUser.toUpperCase().slice(0, 6)}${Math.floor(10 + Math.random() * 89)}`;
+  const user = await db.queryOne<AuthUser>(
+    `INSERT INTO users (username, email, password_hash, balance, commission_balance, role, ref_code, referred_by, status)
+     VALUES ($1, $2, $3, 0, 0, 'member', $4, $5, 'active')
+     RETURNING id, username, email, balance, commission_balance, role, ref_code, status, created_at`,
+    [cleanUser, String(email).trim(), hashPassword(cleanPass), newRefCode, referredBy]
+  );
+
+  const token = signSession({ uid: user!.id, role: 'member', exp: Date.now() + 7 * 24 * 3600 * 1000 });
+  res.cookie('shop_session', token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    maxAge: 7 * 24 * 3600 * 1000,
+    path: '/',
+  });
+
+  res.status(201).json({ user, redirectTo: '/home' });
+});
+
+app.post('/api/auth/login', async (req: Request, res: Response) => {
+  const { username, password, remember = true } = req.body ?? {};
+  const cleanUser = String(username || '').trim();
+  const clientIp = String(req.headers['cf-connecting-ip'] || req.ip || 'unknown');
+  const rateKey = `login:${clientIp}:${cleanUser.toLowerCase()}`;
+  const rate = checkRateLimit(rateKey, 8, 5 * 60 * 1000);
+  if (!rate.allowed) {
+    return res
+      .status(429)
+      .json({ error: `Quá nhiều lần đăng nhập sai. Vui lòng thử lại sau ${rate.retryAfterSec} giây.` });
+  }
+
+  const userRow = await db.queryOne<AuthUser & { password_hash: string }>(
+    `SELECT * FROM users WHERE LOWER(username) = LOWER($1)`,
+    [cleanUser]
+  );
+
+  if (!userRow || !verifyPassword(String(password || ''), userRow.password_hash)) {
+    return res.status(401).json({ error: 'Tài khoản hoặc mật khẩu không chính xác.' });
+  }
+  if (userRow.status === 'locked') {
+    return res.status(403).json({ error: 'Tài khoản của bạn đã bị khóa. Vui lòng liên hệ hỗ trợ.' });
+  }
+
+  resetRateLimit(rateKey);
+  const maxAge = remember ? 14 * 24 * 3600 * 1000 : 24 * 3600 * 1000;
+  const token = signSession({ uid: userRow.id, role: userRow.role, exp: Date.now() + maxAge });
+  res.cookie('shop_session', token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    maxAge,
+    path: '/',
+  });
+
+  const { password_hash: _ph, ...safeUser } = userRow;
+  res.json({
+    user: safeUser,
+    redirectTo: safeUser.role === 'admin' ? '/admin' : '/home',
+  });
+});
+
+app.post('/api/auth/social-demo', async (req: Request, res: Response) => {
+  const { provider = 'Google' } = req.body ?? {};
+  const uname = `${String(provider).toLowerCase().replace(/[^a-z]/g, '')}_demo`;
+  let userRow = await db.queryOne<AuthUser>(
+    `SELECT id, username, email, balance, commission_balance, role, ref_code, status, created_at FROM users WHERE username = $1`,
+    [uname]
+  );
+  if (!userRow) {
+    userRow = await db.queryOne<AuthUser>(
+      `INSERT INTO users (username, email, password_hash, balance, commission_balance, role, ref_code, status)
+       VALUES ($1, $2, $3, 200000, 0, 'member', $4, 'active')
+       RETURNING id, username, email, balance, commission_balance, role, ref_code, status, created_at`,
+      [uname, `${uname}@example.com`, hashPassword('social_demo_secret'), `${uname.toUpperCase().slice(0, 6)}88`]
+    );
+  }
+  if (userRow!.status === 'locked') {
+    return res.status(403).json({ error: 'Tài khoản đã bị khóa.' });
+  }
+  const token = signSession({ uid: userRow!.id, role: userRow!.role, exp: Date.now() + 7 * 24 * 3600 * 1000 });
+  res.cookie('shop_session', token, { httpOnly: true, sameSite: 'lax', maxAge: 7 * 24 * 3600 * 1000, path: '/' });
+  res.json({ user: userRow, redirectTo: '/home' });
+});
+
+app.post('/api/auth/logout', (_req: Request, res: Response) => {
+  res.clearCookie('shop_session', { path: '/' });
+  res.json({ ok: true });
+});
+
+app.post('/api/auth/change-password', requireAuth, async (req: Request, res: Response) => {
+  const { currentPassword, newPassword } = req.body ?? {};
+  if (!newPassword || String(newPassword).length < 6) {
+    return res.status(400).json({ error: 'Mật khẩu mới phải có ít nhất 6 ký tự.' });
+  }
+  const userRow = await db.queryOne<{ password_hash: string }>(
+    `SELECT password_hash FROM users WHERE id = $1`,
+    [req.user!.id]
+  );
+  if (!userRow || !verifyPassword(String(currentPassword || ''), userRow.password_hash)) {
+    return res.status(400).json({ error: 'Mật khẩu hiện tại không đúng.' });
+  }
+  await db.query(`UPDATE users SET password_hash = $1 WHERE id = $2`, [
+    hashPassword(String(newPassword)),
+    req.user!.id,
+  ]);
+  res.json({ ok: true, message: 'Đổi mật khẩu thành công!' });
+});
+
+// ---------------- PUBLIC STOREFRONT ROUTES ----------------
+
+const LOG_PRICE_TIERS = [
+  {
+    slug: 'acc-lien-quan-log-duoi-1tr',
+    name: 'ACC LIÊN QUÂN LOG DƯỚI 1TR',
+    badge_text: 'DƯỚI 1 TRIỆU',
+    price_label: 'Dưới 1.000.000 ₫',
+    imageKey: 'log_tier_image_duoi_1tr',
+    defaultImage: '/art/log-duoi-1tr.jpg',
+    min: 0,
+    max: 999999,
+    displayPrice: 500000,
+    description: 'Tự động lọc tất cả tài khoản Acc Liên Quân LOG có giá dưới 1.000.000 ₫.',
+  },
+  {
+    slug: 'acc-lien-quan-log-1tr-den-3tr',
+    name: 'ACC LIÊN QUÂN LOG 1TR ĐẾN 3TR',
+    badge_text: '1TR ĐẾN 3TR',
+    price_label: '1.000.000 ₫ - 3.000.000 ₫',
+    imageKey: 'log_tier_image_1tr_3tr',
+    defaultImage: '/art/log-1tr-3tr.jpg',
+    min: 1000000,
+    max: 3000000,
+    displayPrice: 2000000,
+    description: 'Tự động lọc tất cả tài khoản Acc Liên Quân LOG có giá từ 1.000.000 ₫ đến 3.000.000 ₫.',
+  },
+  {
+    slug: 'acc-lien-quan-log-3tr-den-5tr',
+    name: 'ACC LIÊN QUÂN LOG 3TR ĐẾN 5TR',
+    badge_text: '3TR ĐẾN 5TR',
+    price_label: '3.000.000 ₫ - 5.000.000 ₫',
+    imageKey: 'log_tier_image_3tr_5tr',
+    defaultImage: '/art/log-3tr-5tr.jpg',
+    min: 3000001,
+    max: 5000000,
+    displayPrice: 4000000,
+    description: 'Tự động lọc tất cả tài khoản Acc Liên Quân LOG có giá từ 3.000.000 ₫ đến 5.000.000 ₫.',
+  },
+  {
+    slug: 'acc-lien-quan-log-tren-5tr',
+    name: 'ACC LIÊN QUÂN LOG TRÊN 5TR',
+    badge_text: 'TRÊN 5 TRIỆU',
+    price_label: 'Trên 5.000.000 ₫',
+    imageKey: 'log_tier_image_tren_5tr',
+    defaultImage: '/art/log-tren-5tr.jpg',
+    min: 5000001,
+    max: 999999999,
+    displayPrice: 6500000,
+    description: 'Tự động lọc tất cả tài khoản Acc Liên Quân LOG VIP có giá trên 5.000.000 ₫.',
+  },
+];
+
+app.get('/api/store/home', async (_req: Request, res: Response) => {
+  const settings = await getAllSettings();
+
+  const { rows: topDepositsRaw } = await db.query<{ username: string; total: string | number }>(
+    `SELECT u.username, SUM(d.amount) AS total
+     FROM deposits d
+     JOIN users u ON u.id = d.user_id
+     WHERE d.status = 'approved'
+       AND DATE_TRUNC('month', d.created_at) = DATE_TRUNC('month', NOW())
+     GROUP BY d.user_id, u.username
+     ORDER BY total DESC
+     LIMIT 5`
+  );
+
+  const topDeposits = topDepositsRaw.map((row, idx) => ({
+    rank: idx + 1,
+    username: maskUsername(row.username),
+    total: Number(row.total),
+  }));
+
+  const { rows: recentRaw } = await db.query<{
+    order_code: string;
+    price: number;
+    created_at: string;
+    username: string;
+    product_name: string;
+  }>(
+    `SELECT o.order_code, o.price, o.created_at, u.username, p.name AS product_name
+     FROM orders o
+     JOIN users u ON u.id = o.user_id
+     JOIN products p ON p.id = o.product_id
+     ORDER BY o.id DESC
+     LIMIT 12`
+  );
+
+  const recentPurchases = recentRaw.map((r) => ({
+    orderCode: r.order_code,
+    price: r.price,
+    createdAt: r.created_at,
+    username: maskUsername(r.username),
+    productName: r.product_name,
+  }));
+
+  const { rows: groupsRaw } = await db.query<{
+    id: number;
+    name: string;
+    has_search: number;
+    sort: number;
+  }>(`SELECT * FROM groups ORDER BY sort ASC, id ASC`);
+
+  const { rows: productsRaw } = await db.query<{
+    id: number;
+    group_id: number;
+    name: string;
+    slug: string;
+    price: number;
+    original_price: number;
+    image: string;
+    type: string;
+    account_type_default: string;
+    category_tag: string;
+    badge_text: string;
+    can_change_password: number;
+    description: string;
+    sold_count: number;
+    available_stock: string | number;
+  }>(
+    `SELECT p.*,
+      (SELECT COUNT(*) FROM stock_items s WHERE s.product_id = p.id AND s.status = 'available') AS available_stock
+     FROM products p
+     WHERE p.active = 1
+     ORDER BY p.sort ASC, p.id ASC`
+  );
+
+  const masterLogProduct = productsRaw.find(
+    (p) => p.slug === 'acc-lien-quan-log' || p.name.trim().toLowerCase() === 'acc liên quân log'
+  );
+  let logStockRows: Array<{ price: number; status: string }> = [];
+  if (masterLogProduct) {
+    const resStock = await db.query<{ price: number; status: string }>(
+      `SELECT price, status FROM stock_items WHERE product_id = $1`,
+      [masterLogProduct.id]
+    );
+    logStockRows = resStock.rows;
+  }
+
+  const groups = groupsRaw.map((g) => {
+    const expandedProducts: Array<Record<string, unknown>> = [];
+    for (const p of productsRaw.filter((item) => item.group_id === g.id)) {
+      if (masterLogProduct && p.id === masterLogProduct.id) {
+        for (const tier of LOG_PRICE_TIERS) {
+          const inTier = logStockRows.filter((s) => s.price >= tier.min && s.price <= tier.max);
+          expandedProducts.push({
+            ...p,
+            name: tier.name,
+            slug: tier.slug,
+            image: settings[tier.imageKey] || tier.defaultImage,
+            price: tier.displayPrice,
+            price_label: tier.price_label,
+            badge_text: tier.badge_text,
+            description: tier.description,
+            available_stock: inTier.filter((s) => s.status === 'available').length,
+            sold_count: inTier.filter((s) => s.status === 'sold').length,
+          });
+        }
+      } else {
+        expandedProducts.push({ ...p, available_stock: Number(p.available_stock) });
+      }
+    }
+
+    return {
+      ...g,
+      has_search: Boolean(g.has_search),
+      products: expandedProducts,
+    };
+  }).filter((g) => g.products.length > 0);
+
+  res.json({ settings, topDeposits, recentPurchases, groups });
+});
+
+app.get('/api/store/products/:slug', async (req: Request, res: Response) => {
+  const slug = String(req.params.slug || '');
+  const matchedTier = LOG_PRICE_TIERS.find((t) => t.slug === slug);
+
+  if (matchedTier) {
+    const master = await db.queryOne<Record<string, unknown>>(
+      `SELECT p.*, g.name AS group_name
+       FROM products p
+       JOIN groups g ON g.id = p.group_id
+       WHERE (p.slug = 'acc-lien-quan-log' OR LOWER(p.name) = 'acc liên quân log') AND p.active = 1
+       LIMIT 1`
+    );
+    if (!master) {
+      return res.status(404).json({ error: 'Không tìm thấy mục Acc Liên Quân LOG.' });
+    }
+    const { rows: items } = await db.query<Record<string, unknown>>(
+      `SELECT id, item_code, account_type, label, rank_info, skins_count, champions_count, price, preview_image, note, created_at
+       FROM stock_items
+       WHERE product_id = $1 AND status = 'available' AND price BETWEEN $2 AND $3
+       ORDER BY id DESC`,
+      [master.id, matchedTier.min, matchedTier.max]
+    );
+
+    return res.json({
+      product: {
+        ...master,
+        name: matchedTier.name,
+        slug: matchedTier.slug,
+        price: matchedTier.displayPrice,
+        badge_text: matchedTier.badge_text,
+        description: matchedTier.description,
+        available_stock: items.length,
+      },
+      items,
+    });
+  }
+
+  const product = await db.queryOne<Record<string, unknown>>(
+    `SELECT p.*, g.name AS group_name,
+      (SELECT COUNT(*) FROM stock_items s WHERE s.product_id = p.id AND s.status = 'available') AS available_stock
+     FROM products p
+     JOIN groups g ON g.id = p.group_id
+     WHERE p.slug = $1 AND p.active = 1`,
+    [slug]
+  );
+
+  if (!product) {
+    return res.status(404).json({ error: 'Không tìm thấy sản phẩm.' });
+  }
+
+  const { rows: items } = await db.query<Record<string, unknown>>(
+    `SELECT id, item_code, account_type, label, rank_info, skins_count, champions_count, price, preview_image, note, created_at
+     FROM stock_items
+     WHERE product_id = $1 AND status = 'available'
+     ORDER BY id DESC`,
+    [product.id]
+  );
+
+  res.json({
+    product: { ...product, available_stock: Number(product.available_stock || 0) },
+    items,
+  });
+});
+
+// Public Account Detail + +/- 50% Price Recommendations
+app.get('/api/store/accounts/:id', async (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  const account = await db.queryOne<Record<string, unknown>>(
+    `SELECT s.id, s.product_id, s.item_code, s.account_type, s.label, s.rank_info, s.skins_count,
+            s.champions_count, s.price, s.preview_image, s.note, s.status, s.created_at,
+            p.name AS product_name, p.slug AS product_slug, p.can_change_password, g.name AS group_name
+     FROM stock_items s
+     JOIN products p ON p.id = s.product_id
+     JOIN groups g ON g.id = p.group_id
+     WHERE s.id = $1`,
+    [id]
+  );
+
+  if (!account) {
+    return res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
+  }
+
+  const basePrice = Number(account.price || 0);
+  const minPrice = Math.floor(basePrice * 0.5);
+  const maxPrice = Math.ceil(basePrice * 1.5);
+
+  const { rows: recommendations } = await db.query<Record<string, unknown>>(
+    `SELECT s.id, s.product_id, s.item_code, s.account_type, s.label, s.rank_info, s.skins_count,
+            s.champions_count, s.price, s.preview_image, s.note, p.slug AS product_slug, p.name AS product_name
+     FROM stock_items s
+     JOIN products p ON p.id = s.product_id
+     WHERE s.status = 'available'
+       AND s.id <> $1
+       AND s.price BETWEEN $2 AND $3
+     ORDER BY ABS(s.price - $4) ASC, s.id DESC
+     LIMIT 4`,
+    [id, minPrice, maxPrice, basePrice]
+  );
+
+  res.json({ account, recommendations, priceRange: { minPrice, maxPrice } });
+});
+
+app.get('/api/store/news', async (_req: Request, res: Response) => {
+  const { rows } = await db.query(`SELECT * FROM news ORDER BY id DESC`);
+  res.json({ articles: rows });
+});
+
+app.get('/api/store/news/:idOrSlug', async (req: Request, res: Response) => {
+  const key = String(req.params.idOrSlug || '');
+  const numericId = /^\d+$/.test(key) ? Number(key) : -1;
+  const article = await db.queryOne<{ id: number }>(
+    `SELECT * FROM news WHERE id = $1 OR slug = $2`,
+    [numericId, key]
+  );
+  if (!article) return res.status(404).json({ error: 'Không tìm thấy bài viết.' });
+  await db.query(`UPDATE news SET views = views + 1 WHERE id = $1`, [article.id]);
+  const updated = await db.queryOne(`SELECT * FROM news WHERE id = $1`, [article.id]);
+  res.json({ article: updated });
+});
+
+// ---------------- MEMBER ROUTES ----------------
+
+app.post('/api/user/purchase', requireAuth, async (req: Request, res: Response) => {
+  const { productId, stockItemId = null, targetInfo = '', quantity = 1 } = req.body ?? {};
+  const qty = Math.max(1, Math.min(20, Number(quantity) || 1));
+  const settings = await getAllSettings();
+
+  try {
+    const result = await db.withTransaction(async (tx) => {
+      const userRow = await tx.queryOne<{
+        id: number;
+        username: string;
+        balance: number;
+        referred_by: number | null;
+      }>(`SELECT id, username, balance, referred_by FROM users WHERE id = $1 FOR UPDATE`, [req.user!.id]);
+
+      if (!userRow) {
+        return { status: 404, body: { error: 'Không tìm thấy người dùng.' } };
+      }
+
+      // Direct account checkout (when stockItemId is provided) OR product-level purchase
+      interface StockRow {
+        id: number;
+        product_id: number;
+        item_code: string;
+        account_type: string;
+        label: string;
+        price: number;
+        data_enc: string;
+      }
+
+      let targetProductId = Number(productId) || 0;
+      let stockItem: StockRow | null = null;
+
+      if (stockItemId) {
+        stockItem = await tx.queryOne<StockRow>(
+          `SELECT id, product_id, item_code, account_type, label, price, data_enc
+           FROM stock_items
+           WHERE id = $1 AND status = 'available' FOR UPDATE`,
+          [Number(stockItemId)]
+        );
+        if (!stockItem) {
+          return { status: 409, body: { error: 'Tài khoản này vừa hết hàng hoặc đã có người mua!' } };
+        }
+        targetProductId = stockItem.product_id;
+      }
+
+      const product = await tx.queryOne<{
+        id: number;
+        name: string;
+        price: number;
+        type: 'blind_bag' | 'account_select' | 'item' | 'service';
+      }>(`SELECT id, name, price, type FROM products WHERE id = $1 AND active = 1`, [targetProductId]);
+
+      if (!product) {
+        return { status: 404, body: { error: 'Sản phẩm không tồn tại hoặc đã ngừng bán.' } };
+      }
+
+      if (product.type === 'service' || product.type === 'item') {
+        if (!String(targetInfo).trim()) {
+          return { status: 400, body: { error: 'Vui lòng nhập thông tin tài khoản / UID nhận đơn.' } };
+        }
+        const totalPrice = product.price * (product.type === 'item' ? qty : 1);
+        if (userRow.balance < totalPrice) {
+          return {
+            status: 400,
+            body: {
+              error: 'Số dư tài khoản không đủ để thanh toán.',
+              insufficientBalance: true,
+              required: totalPrice,
+              balance: userRow.balance,
+              shortfall: totalPrice - userRow.balance,
+              zaloLink: settings.zalo_link || 'https://zalo.me/0855809219',
+            },
+          };
+        }
+
+        const newBalance = userRow.balance - totalPrice;
+        await tx.query(`UPDATE users SET balance = $1 WHERE id = $2`, [newBalance, userRow.id]);
+
+        const code = `#${product.type === 'service' ? 'SV' : 'IT'}${Math.floor(10000 + Math.random() * 89999)}`;
+        if (product.type === 'service') {
+          await tx.query(
+            `INSERT INTO service_orders (order_code, user_id, product_id, target_info, price, status)
+             VALUES ($1, $2, $3, $4, $5, 'pending')`,
+            [code, userRow.id, product.id, String(targetInfo).trim(), totalPrice]
+          );
+        } else {
+          await tx.query(
+            `INSERT INTO item_orders (order_code, user_id, product_id, quantity, target_info, price, status)
+             VALUES ($1, $2, $3, $4, $5, $6, 'pending')`,
+            [code, userRow.id, product.id, qty, String(targetInfo).trim(), totalPrice]
+          );
+          await tx.query(
+            `INSERT INTO item_logs (user_id, item_name, change_qty, note) VALUES ($1, $2, $3, $4)`,
+            [userRow.id, product.name, qty, `Đặt đơn vật phẩm ${code}`]
+          );
+        }
+
+        await tx.query(`UPDATE products SET sold_count = sold_count + 1 WHERE id = $1`, [product.id]);
+        await tx.query(
+          `INSERT INTO transactions (user_id, amount, note, balance_after) VALUES ($1, $2, $3, $4)`,
+          [userRow.id, -totalPrice, `Đặt ${product.name} (${code})`, newBalance]
+        );
+
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            orderCode: code,
+            type: product.type,
+            newBalance,
+            message: 'Tạo đơn hàng thành công! Quản trị viên sẽ xử lý trong thời gian sớm nhất.',
+          },
+        };
+      }
+
+      if (!stockItem) {
+        stockItem = await tx.queryOne<StockRow>(
+          `SELECT id, product_id, item_code, account_type, label, price, data_enc
+           FROM stock_items
+           WHERE product_id = $1 AND status = 'available'
+           ORDER BY RANDOM() LIMIT 1 FOR UPDATE`,
+          [product.id]
+        );
+      }
+
+      if (!stockItem) {
+        return { status: 409, body: { error: 'Sản phẩm hoặc mã tài khoản này vừa hết hàng!' } };
+      }
+
+      const finalPrice = stockItem.price || product.price;
+      if (userRow.balance < finalPrice) {
+        return {
+          status: 400,
+          body: {
+            error: 'Số dư tài khoản không đủ để thanh toán tài khoản này.',
+            insufficientBalance: true,
+            required: finalPrice,
+            balance: userRow.balance,
+            shortfall: finalPrice - userRow.balance,
+            zaloLink: settings.zalo_link || 'https://zalo.me/0900123456',
+          },
+        };
+      }
+
+      const newBalance = userRow.balance - finalPrice;
+      await tx.query(`UPDATE users SET balance = $1 WHERE id = $2`, [newBalance, userRow.id]);
+
+      const orderCode = `#${stockItem.item_code || Math.floor(1000000 + Math.random() * 8999999)}`;
+      const orderRes = await tx.queryOne<{ id: number }>(
+        `INSERT INTO orders (order_code, user_id, product_id, price, stock_item_id, status, note)
+         VALUES ($1, $2, $3, $4, $5, 'completed', 'Giao tự động') RETURNING id`,
+        [orderCode, userRow.id, product.id, finalPrice, stockItem.id]
+      );
+
+      const markSold = await tx.query(
+        `UPDATE stock_items SET status = 'sold', order_id = $1 WHERE id = $2 AND status = 'available'`,
+        [orderRes!.id, stockItem.id]
+      );
+      if (markSold.rowCount !== 1) {
+        throw new Error('CONCURRENT_PURCHASE');
+      }
+
+      await tx.query(`UPDATE products SET sold_count = sold_count + 1 WHERE id = $1`, [product.id]);
+      await tx.query(
+        `INSERT INTO transactions (user_id, amount, note, balance_after) VALUES ($1, $2, $3, $4)`,
+        [userRow.id, -finalPrice, `Mua ${product.name} (${orderCode})`, newBalance]
+      );
+
+      if (userRow.referred_by) {
+        const rate = Math.max(0, Number(settings.affiliate_rate_percent || 5));
+        const commission = Math.floor((finalPrice * rate) / 100);
+        if (commission > 0) {
+          await tx.query(`UPDATE users SET commission_balance = commission_balance + $1 WHERE id = $2`, [
+            commission,
+            userRow.referred_by,
+          ]);
+        }
+      }
+
+      const accountData = decryptSensitive(stockItem.data_enc);
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          orderCode,
+          itemCode: stockItem.item_code,
+          accountType: stockItem.account_type,
+          label: stockItem.label,
+          price: finalPrice,
+          newBalance,
+          accountData,
+          message: 'Thanh toán thành công! Tài khoản đã được giao tự động.',
+        },
+      };
+    });
+
+    return res.status(result.status).json(result.body);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Lỗi xử lý giao dịch. Vui lòng thử lại.' });
+  }
+});
+
+app.get('/api/user/orders', requireAuth, async (req: Request, res: Response) => {
+  const category = req.query.category as string | undefined;
+  const { rows } = await db.query<Record<string, unknown>>(
+    `SELECT o.id, o.order_code, o.price, o.status, o.note, o.created_at,
+            p.name AS product_name, p.slug AS product_slug, p.category_tag, p.type,
+            s.item_code, s.account_type, s.label AS stock_label, s.data_enc
+     FROM orders o
+     JOIN products p ON p.id = o.product_id
+     LEFT JOIN stock_items s ON s.id = o.stock_item_id
+     WHERE o.user_id = $1
+       ${category ? 'AND p.category_tag = $2' : ''}
+     ORDER BY o.id DESC`,
+    category ? [req.user!.id, category] : [req.user!.id]
+  );
+
+  const orders = rows.map((r) => ({
+    ...r,
+    account_data: r.data_enc ? decryptSensitive(String(r.data_enc)) : '',
+    data_enc: undefined,
+  }));
+  res.json({ orders });
+});
+
+app.get('/api/user/transactions', requireAuth, async (req: Request, res: Response) => {
+  const { rows } = await db.query(
+    `SELECT * FROM transactions WHERE user_id = $1 ORDER BY id DESC LIMIT 100`,
+    [req.user!.id]
+  );
+  res.json({ transactions: rows });
+});
+
+async function expireStaleBankDeposits() {
+  await db.query(
+    `UPDATE deposits
+     SET status = 'expired', updated_at = NOW()
+     WHERE method = 'bank' AND status = 'pending' AND expires_at IS NOT NULL AND expires_at <= NOW()`
+  );
+}
+
+function buildVietQrUrl(
+  bankBin: string,
+  accountNo: string,
+  amount: number,
+  transferCode: string,
+  accountName: string
+): string {
+  const params = new URLSearchParams({
+    amount: String(amount),
+    addInfo: transferCode,
+    accountName,
+  });
+  return `https://img.vietqr.io/image/${encodeURIComponent(bankBin)}-${encodeURIComponent(accountNo)}-compact2.png?${params.toString()}`;
+}
+
+app.get('/api/user/deposits', requireAuth, async (req: Request, res: Response) => {
+  await expireStaleBankDeposits();
+  const { rows } = await db.query(
+    `SELECT id, method, amount, usd_amount, transfer_code, expires_at, detail_masked, status, admin_note, created_at
+     FROM deposits WHERE user_id = $1 ORDER BY id DESC`,
+    [req.user!.id]
+  );
+  res.json({ deposits: rows });
+});
+
+app.get('/api/user/deposits/active-qr', requireAuth, async (req: Request, res: Response) => {
+  await expireStaleBankDeposits();
+  const active = await db.queryOne<{
+    id: number;
+    amount: number;
+    transfer_code: string;
+    expires_at: string;
+  }>(
+    `SELECT id, amount, transfer_code, expires_at
+     FROM deposits
+     WHERE user_id = $1 AND method = 'bank' AND status = 'pending' AND expires_at > NOW()
+     ORDER BY id DESC LIMIT 1`,
+    [req.user!.id]
+  );
+  if (!active) {
+    return res.json({ activeQr: null });
+  }
+  const settings = await getAllSettings();
+  const bankName = settings.bank_name || 'Ngân hàng Quốc Tế Việt Nam (VIB)';
+  const bankBin = settings.bank_bin || '970441';
+  const accountNo = settings.bank_account_no || '0855809219';
+  const accountName = settings.bank_account_name || 'DOAN TUAN MINH';
+
+  res.json({
+    activeQr: {
+      depositId: active.id,
+      bankName,
+      bankBin,
+      accountNo,
+      accountName,
+      amount: active.amount,
+      transferCode: active.transfer_code,
+      expiresAt: active.expires_at,
+      qrUrl: buildVietQrUrl(bankBin, accountNo, active.amount, active.transfer_code, accountName),
+    },
+  });
+});
+
+app.post('/api/user/deposits/bank-qr', requireAuth, async (req: Request, res: Response) => {
+  const numAmount = Math.round(Number(req.body?.amount || 0));
+  const settings = await getAllSettings();
+  const minVnd = Number(settings.min_deposit_vnd || 10000);
+
+  if (!Number.isFinite(numAmount) || numAmount < minVnd) {
+    return res.status(400).json({ error: `Số tiền nạp tối thiểu là ${minVnd.toLocaleString('vi-VN')} ₫.` });
+  }
+
+  const bankName = settings.bank_name || 'Ngân hàng Quốc Tế Việt Nam (VIB)';
+  const bankBin = settings.bank_bin || '970441';
+  const accountNo = (settings.bank_account_no || '').trim();
+  const accountName = (settings.bank_account_name || '').trim();
+  if (!accountNo || !accountName) {
+    return res.status(400).json({ error: 'Chủ shop chưa cấu hình số tài khoản ngân hàng nhận tiền.' });
+  }
+
+  await expireStaleBankDeposits();
+  // Expire any previous pending QR of this user so each new QR has fresh data & timer
+  await db.query(
+    `UPDATE deposits SET status = 'expired', updated_at = NOW()
+     WHERE user_id = $1 AND method = 'bank' AND status = 'pending'`,
+    [req.user!.id]
+  );
+
+  const transferCode = `SM5${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  const masked = `VIB • ${transferCode}`;
+  const detailJson = JSON.stringify({
+    bankName,
+    bankBin,
+    accountNo,
+    accountName,
+    transferCode,
+  });
+
+  const inserted = await db.queryOne<{ id: number; expires_at: string }>(
+    `INSERT INTO deposits (user_id, method, amount, usd_amount, transfer_code, expires_at, detail_enc, detail_masked, status)
+     VALUES ($1, 'bank', $2, NULL, $3, NOW() + INTERVAL '20 minutes', $4, $5, 'pending')
+     RETURNING id, expires_at`,
+    [req.user!.id, numAmount, transferCode, encryptSensitive(detailJson), masked]
+  );
+
+  res.status(201).json({
+    ok: true,
+    qr: {
+      depositId: inserted!.id,
+      bankName,
+      bankBin,
+      accountNo,
+      accountName,
+      amount: numAmount,
+      transferCode,
+      expiresAt: inserted!.expires_at,
+      qrUrl: buildVietQrUrl(bankBin, accountNo, numAmount, transferCode, accountName),
+    },
+  });
+});
+
+app.post('/api/user/deposits/bank-qr/:id/expire', requireAuth, async (req: Request, res: Response) => {
+  await db.query(
+    `UPDATE deposits SET status = 'expired', updated_at = NOW()
+     WHERE id = $1 AND user_id = $2 AND method = 'bank' AND status = 'pending'`,
+    [Number(req.params.id), req.user!.id]
+  );
+  res.json({ ok: true });
+});
+
+// Optional SePay / Casso Webhook for automatic VIB bank transfer confirmation
+app.post('/api/webhooks/bank', async (req: Request, res: Response) => {
+  const settings = await getAllSettings();
+  const expectedToken = (process.env.BANK_WEBHOOK_TOKEN || settings.bank_webhook_token || '').trim();
+  if (!expectedToken) {
+    return res.status(503).json({ error: 'Webhook ngân hàng chưa được cấu hình token.' });
+  }
+  const authHeader = String(req.headers.authorization || '');
+  const tokenHeader = String(req.headers['x-webhook-token'] || '');
+  const provided = tokenHeader || authHeader.replace(/^Apikey\s+/i, '').replace(/^Bearer\s+/i, '').trim();
+  if (provided !== expectedToken) {
+    return res.status(401).json({ error: 'Webhook token không hợp lệ.' });
+  }
+
+  const content = String(req.body?.content || req.body?.description || '').toUpperCase();
+  const transferAmount = Number(req.body?.transferAmount || req.body?.amount || 0);
+  if (!content || transferAmount <= 0) {
+    return res.status(400).json({ error: 'Thiếu nội dung hoặc số tiền giao dịch.' });
+  }
+
+  await expireStaleBankDeposits();
+  const result = await db.withTransaction(async (tx) => {
+    const { rows: candidates } = await tx.query<{
+      id: number;
+      user_id: number;
+      amount: number;
+      transfer_code: string;
+    }>(
+      `SELECT id, user_id, amount, transfer_code
+       FROM deposits
+       WHERE method = 'bank' AND status = 'pending' AND expires_at > NOW()
+       FOR UPDATE`
+    );
+
+    const matched = candidates.find(
+      (c) => c.transfer_code && content.includes(c.transfer_code.toUpperCase()) && transferAmount >= c.amount
+    );
+    if (!matched) return { matched: false };
+
+    await tx.query(
+      `UPDATE deposits SET status = 'approved', admin_note = 'Tự động duyệt qua Webhook VIB', updated_at = NOW() WHERE id = $1`,
+      [matched.id]
+    );
+    await tx.query(`UPDATE users SET balance = balance + $1 WHERE id = $2`, [matched.amount, matched.user_id]);
+    const user = await tx.queryOne<{ balance: number }>(`SELECT balance FROM users WHERE id = $1`, [matched.user_id]);
+    await tx.query(
+      `INSERT INTO transactions (user_id, amount, note, balance_after) VALUES ($1, $2, $3, $4)`,
+      [matched.user_id, matched.amount, `Nạp Ngân hàng VIB (${matched.transfer_code})`, user!.balance]
+    );
+    return { matched: true, depositId: matched.id };
+  });
+
+  res.json({ ok: true, ...result });
+});
+
+app.post('/api/user/deposits/perfect-money', requireAuth, async (req: Request, res: Response) => {
+  const { usdAmount, batchCode, senderAccount } = req.body ?? {};
+  const usd = Number(usdAmount);
+  const settings = await getAllSettings();
+  const rate = Number(settings.pm_usd_rate || 25000);
+  const minVnd = Number(settings.min_deposit_vnd || 10000);
+  const vndAmount = Math.round(usd * rate);
+
+  if (!Number.isFinite(usd) || usd <= 0 || vndAmount < minVnd) {
+    return res.status(400).json({
+      error: `Số tiền quy đổi tối thiểu phải đạt ${minVnd.toLocaleString('vi-VN')} ₫.`,
+    });
+  }
+  if (!batchCode || String(batchCode).trim().length < 4) {
+    return res.status(400).json({ error: 'Vui lòng nhập mã giao dịch (Batch) Perfect Money hợp lệ.' });
+  }
+
+  const cleanBatch = String(batchCode).trim();
+  const masked = `PM #${cleanBatch.slice(0, 6)}*** (${usd} USD)`;
+
+  await db.query(
+    `INSERT INTO deposits (user_id, method, amount, usd_amount, detail_enc, detail_masked, status)
+     VALUES ($1, 'perfect_money', $2, $3, $4, $5, 'pending')`,
+    [
+      req.user!.id,
+      vndAmount,
+      usd,
+      encryptSensitive(JSON.stringify({ batchCode: cleanBatch, senderAccount: String(senderAccount || '').trim(), usd })),
+      masked,
+    ]
+  );
+
+  res.status(201).json({
+    ok: true,
+    message: 'Đã ghi nhận yêu cầu nạp Perfect Money! Hệ thống/Admin sẽ duyệt và cộng số dư.',
+  });
+});
+
+app.get('/api/user/service-orders', requireAuth, async (req: Request, res: Response) => {
+  const { rows } = await db.query(
+    `SELECT so.*, p.name AS product_name
+     FROM service_orders so JOIN products p ON p.id = so.product_id
+     WHERE so.user_id = $1 ORDER BY so.id DESC`,
+    [req.user!.id]
+  );
+  res.json({ orders: rows });
+});
+
+app.get('/api/user/item-orders', requireAuth, async (req: Request, res: Response) => {
+  const { rows: orders } = await db.query(
+    `SELECT io.*, p.name AS product_name
+     FROM item_orders io JOIN products p ON p.id = io.product_id
+     WHERE io.user_id = $1 ORDER BY io.id DESC`,
+    [req.user!.id]
+  );
+  const { rows: logs } = await db.query(
+    `SELECT * FROM item_logs WHERE user_id = $1 ORDER BY id DESC`,
+    [req.user!.id]
+  );
+  res.json({ orders, logs });
+});
+
+app.get('/api/user/rewards', requireAuth, async (req: Request, res: Response) => {
+  const pool = req.query.pool as string | undefined;
+  const { rows } = await db.query(
+    `SELECT * FROM reward_withdrawals WHERE user_id = $1 ${pool ? 'AND pool_type = $2' : ''} ORDER BY id DESC`,
+    pool ? [req.user!.id, pool] : [req.user!.id]
+  );
+  res.json({ withdrawals: rows });
+});
+
+app.post('/api/user/rewards', requireAuth, async (req: Request, res: Response) => {
+  const { poolType, rewardName, targetInfo } = req.body ?? {};
+  if (!['old_warehouse', 'game_reward'].includes(poolType)) {
+    return res.status(400).json({ error: 'Loại kho thưởng không hợp lệ.' });
+  }
+  if (!rewardName || !targetInfo) {
+    return res.status(400).json({ error: 'Vui lòng nhập phần thưởng và thông tin nhận.' });
+  }
+  await db.query(
+    `INSERT INTO reward_withdrawals (user_id, pool_type, reward_name, target_info, status)
+     VALUES ($1, $2, $3, $4, 'pending')`,
+    [req.user!.id, poolType, String(rewardName).trim(), String(targetInfo).trim()]
+  );
+  res.status(201).json({ ok: true, message: 'Đã gửi yêu cầu rút thưởng, vui lòng chờ admin duyệt.' });
+});
+
+app.get('/api/user/affiliate', requireAuth, async (req: Request, res: Response) => {
+  const { rows: referrals } = await db.query<{ id: number; username: string; created_at: string }>(
+    `SELECT id, username, created_at FROM users WHERE referred_by = $1 ORDER BY id DESC`,
+    [req.user!.id]
+  );
+
+  const { rows: payouts } = await db.query(
+    `SELECT * FROM affiliate_payouts WHERE user_id = $1 ORDER BY id DESC`,
+    [req.user!.id]
+  );
+
+  const settings = await getAllSettings();
+  res.json({
+    refCode: req.user!.ref_code,
+    commissionBalance: req.user!.commission_balance,
+    ratePercent: Number(settings.affiliate_rate_percent || 5),
+    referrals: referrals.map((r) => ({ ...r, username: maskUsername(r.username) })),
+    payouts,
+  });
+});
+
+app.post('/api/user/affiliate/payout', requireAuth, async (req: Request, res: Response) => {
+  const { amount, receiveInfo = 'Quy đổi về số dư shop' } = req.body ?? {};
+  const numAmount = Number(amount);
+  if (!Number.isFinite(numAmount) || numAmount < 20000) {
+    return res.status(400).json({ error: 'Số tiền rút hoa hồng tối thiểu là 20.000 ₫.' });
+  }
+  try {
+    const out = await db.withTransaction(async (tx) => {
+      const u = await tx.queryOne<{ commission_balance: number }>(
+        `SELECT commission_balance FROM users WHERE id = $1 FOR UPDATE`,
+        [req.user!.id]
+      );
+      if (!u || u.commission_balance < numAmount) {
+        return { status: 400, body: { error: 'Số dư hoa hồng không đủ.' } };
+      }
+      await tx.query(`UPDATE users SET commission_balance = commission_balance - $1 WHERE id = $2`, [
+        numAmount,
+        req.user!.id,
+      ]);
+      await tx.query(
+        `INSERT INTO affiliate_payouts (user_id, amount, receive_info, status) VALUES ($1, $2, $3, 'pending')`,
+        [req.user!.id, numAmount, String(receiveInfo).trim()]
+      );
+      return { status: 201, body: { ok: true, message: 'Đã gửi yêu cầu rút hoa hồng thành công.' } };
+    });
+    res.status(out.status).json(out.body);
+  } catch {
+    res.status(500).json({ error: 'Lỗi hệ thống.' });
+  }
+});
+
+// ---------------- ADMIN ROUTES ----------------
+
+app.get('/api/admin/overview', requireAdmin, async (_req: Request, res: Response) => {
+  const revRow = await db.queryOne<{ s: string | number }>(
+    `SELECT COALESCE(SUM(price), 0) AS s FROM orders WHERE status = 'completed'`
+  );
+  const ordRow = await db.queryOne<{ c: string | number }>(`SELECT COUNT(*) AS c FROM orders`);
+  const usrRow = await db.queryOne<{ c: string | number }>(`SELECT COUNT(*) AS c FROM users`);
+  const depRow = await db.queryOne<{ c: string | number }>(
+    `SELECT COUNT(*) AS c FROM deposits WHERE status = 'pending'`
+  );
+  const stkRow = await db.queryOne<{ c: string | number }>(
+    `SELECT COUNT(*) AS c FROM stock_items WHERE status = 'available'`
+  );
+  const { rows: recentLogs } = await db.query(`SELECT * FROM admin_logs ORDER BY id DESC LIMIT 10`);
+
+  res.json({
+    totalRevenue: Number(revRow?.s || 0),
+    totalOrders: Number(ordRow?.c || 0),
+    totalUsers: Number(usrRow?.c || 0),
+    pendingDeposits: Number(depRow?.c || 0),
+    availableStock: Number(stkRow?.c || 0),
+    recentLogs,
+  });
+});
+
+app.get('/api/admin/catalog', requireAdmin, async (_req: Request, res: Response) => {
+  const { rows: groups } = await db.query(`SELECT * FROM groups ORDER BY sort ASC, id ASC`);
+  const { rows: products } = await db.query(
+    `SELECT p.*, g.name AS group_name,
+      (SELECT COUNT(*) FROM stock_items s WHERE s.product_id = p.id AND s.status = 'available') AS available_stock,
+      (SELECT COUNT(*) FROM stock_items s WHERE s.product_id = p.id AND s.status = 'sold') AS sold_stock
+     FROM products p LEFT JOIN groups g ON g.id = p.group_id
+     ORDER BY p.group_id ASC, p.sort ASC, p.id ASC`
+  );
+  res.json({ groups, products });
+});
+
+app.post('/api/admin/groups', requireAdmin, async (req: Request, res: Response) => {
+  const { name, has_search = false, sort = 1 } = req.body ?? {};
+  if (!name) return res.status(400).json({ error: 'Tên nhóm không được để trống.' });
+  const r = await db.queryOne<{ id: number }>(
+    `INSERT INTO groups (name, has_search, sort) VALUES ($1, $2, $3) RETURNING id`,
+    [String(name).trim(), has_search ? 1 : 0, Number(sort) || 1]
+  );
+  await logAdmin(req.user!, 'CREATE_GROUP', String(r!.id), `Tạo nhóm "${name}"`);
+  res.status(201).json({ id: r!.id });
+});
+
+app.put('/api/admin/groups/:id', requireAdmin, async (req: Request, res: Response) => {
+  const { name, has_search = false, sort = 1 } = req.body ?? {};
+  await db.query(`UPDATE groups SET name = $1, has_search = $2, sort = $3 WHERE id = $4`, [
+    String(name).trim(),
+    has_search ? 1 : 0,
+    Number(sort) || 1,
+    Number(req.params.id),
+  ]);
+  await logAdmin(req.user!, 'UPDATE_GROUP', String(req.params.id), `Cập nhật nhóm "${name}"`);
+  res.json({ ok: true });
+});
+
+app.delete('/api/admin/groups/:id', requireAdmin, async (req: Request, res: Response) => {
+  await db.query(`DELETE FROM groups WHERE id = $1`, [Number(req.params.id)]);
+  await logAdmin(req.user!, 'DELETE_GROUP', String(req.params.id), 'Xóa nhóm sản phẩm');
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/products', requireAdmin, async (req: Request, res: Response) => {
+  const {
+    group_id,
+    name,
+    slug,
+    price,
+    original_price = 0,
+    image = '/art/demo-acc.jpg',
+    type = 'account_select',
+    account_type_default = 'log',
+    category_tag = 'type1',
+    badge_text = '',
+    can_change_password = true,
+    description = '',
+    active = true,
+    sort = 1,
+  } = req.body ?? {};
+  if (!name || !group_id) return res.status(400).json({ error: 'Thiếu tên sản phẩm hoặc nhóm.' });
+  let cleanSlug = slugify(slug || name);
+  const dup = await db.queryOne(`SELECT id FROM products WHERE slug = $1`, [cleanSlug]);
+  if (dup) cleanSlug = `${cleanSlug}-${Math.floor(100 + Math.random() * 899)}`;
+
+  const r = await db.queryOne<{ id: number }>(
+    `INSERT INTO products (group_id, name, slug, price, original_price, image, type, account_type_default, category_tag, badge_text, can_change_password, description, active, sort)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`,
+    [
+      Number(group_id),
+      String(name).trim(),
+      cleanSlug,
+      Number(price) || 0,
+      Number(original_price) || 0,
+      String(image),
+      type,
+      account_type_default,
+      category_tag,
+      String(badge_text),
+      can_change_password ? 1 : 0,
+      String(description),
+      active ? 1 : 0,
+      Number(sort) || 1,
+    ]
+  );
+  await logAdmin(req.user!, 'CREATE_PRODUCT', cleanSlug, `Tạo sản phẩm "${name}"`);
+  res.status(201).json({ id: r!.id, slug: cleanSlug });
+});
+
+app.put('/api/admin/products/:id', requireAdmin, async (req: Request, res: Response) => {
+  const {
+    group_id,
+    name,
+    slug,
+    price,
+    original_price = 0,
+    image,
+    type,
+    account_type_default = 'log',
+    category_tag,
+    badge_text = '',
+    can_change_password = true,
+    description = '',
+    active = true,
+    sort = 1,
+  } = req.body ?? {};
+  await db.query(
+    `UPDATE products SET group_id=$1, name=$2, slug=$3, price=$4, original_price=$5, image=$6, type=$7, account_type_default=$8, category_tag=$9, badge_text=$10, can_change_password=$11, description=$12, active=$13, sort=$14 WHERE id=$15`,
+    [
+      Number(group_id),
+      String(name).trim(),
+      slugify(slug || name),
+      Number(price) || 0,
+      Number(original_price) || 0,
+      String(image || '/art/demo-acc.jpg'),
+      type,
+      account_type_default,
+      category_tag,
+      String(badge_text),
+      can_change_password ? 1 : 0,
+      String(description),
+      active ? 1 : 0,
+      Number(sort) || 1,
+      Number(req.params.id),
+    ]
+  );
+  await logAdmin(req.user!, 'UPDATE_PRODUCT', String(req.params.id), `Sửa sản phẩm "${name}"`);
+  res.json({ ok: true });
+});
+
+app.delete('/api/admin/products/:id', requireAdmin, async (req: Request, res: Response) => {
+  await db.query(`DELETE FROM products WHERE id = $1`, [Number(req.params.id)]);
+  await logAdmin(req.user!, 'DELETE_PRODUCT', String(req.params.id), 'Xóa sản phẩm');
+  res.json({ ok: true });
+});
+
+// Stock Management (Full 5 fields: tài khoản|mật khẩu, ảnh, loại [reg, log, tui_mu], giá, Ghi chú)
+app.get('/api/admin/stock/:productId', requireAdmin, async (req: Request, res: Response) => {
+  const pid = Number(req.params.productId);
+  const { rows: items } = await db.query<Record<string, unknown>>(
+    pid > 0
+      ? `SELECT s.*, p.name AS product_name FROM stock_items s JOIN products p ON p.id = s.product_id WHERE s.product_id = $1 ORDER BY s.id DESC`
+      : `SELECT s.*, p.name AS product_name FROM stock_items s JOIN products p ON p.id = s.product_id ORDER BY s.id DESC`,
+    pid > 0 ? [pid] : []
+  );
+  res.json({
+    items: items.map((i) => ({
+      ...i,
+      data_plain: decryptSensitive(String(i.data_enc)),
+      data_enc: undefined,
+    })),
+  });
+});
+
+app.post('/api/admin/stock/create', requireAdmin, async (req: Request, res: Response) => {
+  const {
+    productId,
+    credentials,
+    previewImage = '/art/demo-acc.jpg',
+    accountType = 'log',
+    price,
+    note = '',
+    rankInfo = 'Cao Thủ',
+    skinsCount = 100,
+    championsCount = 100,
+  } = req.body ?? {};
+  if (!credentials || !String(credentials).includes('|')) {
+    return res.status(400).json({ error: 'Vui lòng nhập tài khoản theo định dạng: tài khoản|mật khẩu' });
+  }
+  if (!['reg', 'log', 'tui_mu'].includes(accountType)) {
+    return res.status(400).json({ error: 'Loại tài khoản phải là reg, log hoặc tui_mu.' });
+  }
+  const numPrice = Number(price);
+  if (!Number.isFinite(numPrice) || numPrice <= 0) {
+    return res.status(400).json({ error: 'Giá tài khoản phải lớn hơn 0.' });
+  }
+
+  const itemCode = String(Math.floor(10000000 + Math.random() * 89999999));
+  const r = await db.queryOne<{ id: number }>(
+    `INSERT INTO stock_items (product_id, item_code, account_type, label, rank_info, skins_count, champions_count, price, data_enc, preview_image, note, status)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'available') RETURNING id`,
+    [
+      Number(productId),
+      itemCode,
+      accountType,
+      `Tài khoản #${itemCode}`,
+      String(rankInfo),
+      Number(skinsCount) || 0,
+      Number(championsCount) || 0,
+      numPrice,
+      encryptSensitive(String(credentials).trim()),
+      String(previewImage || '/art/demo-acc.jpg').trim(),
+      String(note).trim(),
+    ]
+  );
+  await logAdmin(req.user!, 'CREATE_STOCK_ACC', `#${itemCode}`, `Thêm acc ${accountType} giá ${numPrice} ₫`);
+  res.status(201).json({ id: r!.id, itemCode });
+});
+
+app.post('/api/admin/stock/bulk', requireAdmin, async (req: Request, res: Response) => {
+  const {
+    productId,
+    lines,
+    accountType = 'log',
+    price = 500000,
+    previewImage = '/art/demo-acc.jpg',
+    note = 'Thông tin Đổi được Mật khẩu và số điện thoại',
+    rankInfo = 'Cao Thủ',
+    skinsCount = 30,
+    championsCount = 50,
+  } = req.body ?? {};
+  const rawLines = String(lines || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (!rawLines.length) return res.status(400).json({ error: 'Vui lòng nhập ít nhất 1 dòng tài khoản|mật khẩu.' });
+  if (!['reg', 'log', 'tui_mu'].includes(accountType)) {
+    return res.status(400).json({ error: 'Loại phải là reg, log hoặc tui_mu.' });
+  }
+
+  let count = 0;
+  await db.withTransaction(async (tx) => {
+    for (const line of rawLines) {
+      count += 1;
+      const itemCode = String(Math.floor(10000000 + Math.random() * 89999999));
+      await tx.query(
+        `INSERT INTO stock_items (product_id, item_code, account_type, label, rank_info, skins_count, champions_count, price, data_enc, preview_image, note, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'available')`,
+        [
+          Number(productId),
+          itemCode,
+          accountType,
+          `Tài khoản #${itemCode}`,
+          String(rankInfo),
+          Number(skinsCount) || 0,
+          Number(championsCount) || 0,
+          Number(price) || 0,
+          encryptSensitive(line),
+          String(previewImage || '/art/demo-acc.jpg'),
+          String(note),
+        ]
+      );
+    }
+  });
+
+  await logAdmin(req.user!, 'BULK_IMPORT_STOCK', String(productId), `Nhập ${count} tài khoản (${accountType})`);
+  res.status(201).json({ ok: true, count });
+});
+
+app.put('/api/admin/stock/:id', requireAdmin, async (req: Request, res: Response) => {
+  const { credentials, previewImage, accountType, price, note } = req.body ?? {};
+  const id = Number(req.params.id);
+  const existing = await db.queryOne<{ status: string }>(`SELECT status FROM stock_items WHERE id = $1`, [id]);
+  if (!existing) return res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
+  if (existing.status === 'sold') {
+    return res.status(400).json({ error: 'Không thể sửa tài khoản đã bán.' });
+  }
+  await db.query(
+    `UPDATE stock_items SET data_enc = $1, preview_image = $2, account_type = $3, price = $4, note = $5 WHERE id = $6`,
+    [
+      encryptSensitive(String(credentials).trim()),
+      String(previewImage || '/art/demo-acc.jpg'),
+      String(accountType || 'log'),
+      Number(price) || 0,
+      String(note || ''),
+      id,
+    ]
+  );
+  await logAdmin(req.user!, 'UPDATE_STOCK_ACC', `#${id}`, `Cập nhật acc loại ${accountType}, giá ${price}`);
+  res.json({ ok: true });
+});
+
+app.delete('/api/admin/stock/:id', requireAdmin, async (req: Request, res: Response) => {
+  const row = await db.queryOne<{ status: string }>(`SELECT status FROM stock_items WHERE id = $1`, [
+    Number(req.params.id),
+  ]);
+  if (row?.status === 'sold') {
+    return res.status(400).json({ error: 'Không thể xóa mục kho đã bán để giữ lịch sử đơn hàng.' });
+  }
+  await db.query(`DELETE FROM stock_items WHERE id = $1`, [Number(req.params.id)]);
+  await logAdmin(req.user!, 'DELETE_STOCK', String(req.params.id), 'Xóa mục kho chưa bán');
+  res.json({ ok: true });
+});
+
+// Deposits Management
+app.get('/api/admin/deposits', requireAdmin, async (req: Request, res: Response) => {
+  await expireStaleBankDeposits();
+  const status = req.query.status as string | undefined;
+  const method = req.query.method as string | undefined;
+  const clauses: string[] = [];
+  const params: Array<string | number> = [];
+  if (status) {
+    params.push(status);
+    clauses.push(`d.status = $${params.length}`);
+  }
+  if (method) {
+    params.push(method);
+    clauses.push(`d.method = $${params.length}`);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const { rows } = await db.query<Record<string, unknown>>(
+    `SELECT d.*, u.username FROM deposits d JOIN users u ON u.id = d.user_id ${where} ORDER BY d.id DESC`,
+    params
+  );
+
+  res.json({
+    deposits: rows.map((r) => ({
+      ...r,
+      detail_plain: decryptSensitive(String(r.detail_enc)),
+      detail_enc: undefined,
+    })),
+  });
+});
+
+app.post('/api/admin/deposits/:id/decision', requireAdmin, async (req: Request, res: Response) => {
+  const { decision, adminNote = '' } = req.body ?? {};
+  if (!['approved', 'rejected'].includes(decision)) {
+    return res.status(400).json({ error: 'Trạng thái duyệt không hợp lệ.' });
+  }
+
+  try {
+    const out = await db.withTransaction(async (tx) => {
+      const dep = await tx.queryOne<{ id: number; user_id: number; method: string; amount: number; status: string }>(
+        `SELECT * FROM deposits WHERE id = $1 FOR UPDATE`,
+        [Number(req.params.id)]
+      );
+      if (!dep) return { status: 404, body: { error: 'Không tìm thấy yêu cầu nạp.' } };
+      if (dep.status !== 'pending') return { status: 400, body: { error: 'Yêu cầu nạp này đã được xử lý trước đó.' } };
+
+      await tx.query(
+        `UPDATE deposits SET status = $1, admin_note = $2, updated_at = NOW() WHERE id = $3`,
+        [decision, String(adminNote), dep.id]
+      );
+
+      if (decision === 'approved') {
+        await tx.query(`UPDATE users SET balance = balance + $1 WHERE id = $2`, [dep.amount, dep.user_id]);
+        const user = await tx.queryOne<{ balance: number }>(`SELECT balance FROM users WHERE id = $1`, [dep.user_id]);
+        const methodLabel =
+          dep.method === 'bank' ? 'Ngân hàng VIB' : dep.method === 'card' ? 'Thẻ cào' : 'Perfect Money';
+        await tx.query(
+          `INSERT INTO transactions (user_id, amount, note, balance_after) VALUES ($1, $2, $3, $4)`,
+          [dep.user_id, dep.amount, `Duyệt nạp ${methodLabel} #${dep.id}`, user!.balance]
+        );
+      }
+      await tx.query(
+        `INSERT INTO admin_logs (admin_id, admin_username, action, target, detail) VALUES ($1, $2, $3, $4, $5)`,
+        [
+          req.user!.id,
+          req.user!.username,
+          decision === 'approved' ? 'APPROVE_DEPOSIT' : 'REJECT_DEPOSIT',
+          `#${dep.id}`,
+          `${decision} ${dep.amount.toLocaleString('vi-VN')} ₫`,
+        ]
+      );
+      return { status: 200, body: { ok: true } };
+    });
+    res.status(out.status).json(out.body);
+  } catch {
+    res.status(500).json({ error: 'Lỗi khi xử lý yêu cầu nạp.' });
+  }
+});
+
+// Users Management
+app.get('/api/admin/users', requireAdmin, async (req: Request, res: Response) => {
+  const q = String(req.query.q || '').trim();
+  const { rows } = q
+    ? await db.query(
+        `SELECT id, username, email, balance, commission_balance, role, ref_code, status, created_at
+         FROM users WHERE username ILIKE $1 OR email ILIKE $1 ORDER BY id DESC`,
+        [`%${q}%`]
+      )
+    : await db.query(
+        `SELECT id, username, email, balance, commission_balance, role, ref_code, status, created_at
+         FROM users ORDER BY id DESC`
+      );
+  res.json({ users: rows });
+});
+
+app.post('/api/admin/users/:id/adjust-balance', requireAdmin, async (req: Request, res: Response) => {
+  const { delta, reason = 'Admin điều chỉnh số dư' } = req.body ?? {};
+  const numDelta = Number(delta);
+  if (!Number.isFinite(numDelta) || numDelta === 0) {
+    return res.status(400).json({ error: 'Số tiền điều chỉnh phải khác 0.' });
+  }
+  try {
+    const out = await db.withTransaction(async (tx) => {
+      const user = await tx.queryOne<{ id: number; username: string; balance: number }>(
+        `SELECT id, username, balance FROM users WHERE id = $1 FOR UPDATE`,
+        [Number(req.params.id)]
+      );
+      if (!user) return { status: 404, body: { error: 'Không tìm thấy người dùng.' } };
+      const nextBalance = Math.max(0, user.balance + numDelta);
+      await tx.query(`UPDATE users SET balance = $1 WHERE id = $2`, [nextBalance, user.id]);
+      await tx.query(
+        `INSERT INTO transactions (user_id, amount, note, balance_after) VALUES ($1, $2, $3, $4)`,
+        [user.id, numDelta, `${reason} (bởi ${req.user!.username})`, nextBalance]
+      );
+      await tx.query(
+        `INSERT INTO admin_logs (admin_id, admin_username, action, target, detail) VALUES ($1, $2, 'ADJUST_BALANCE', $3, $4)`,
+        [req.user!.id, req.user!.username, user.username, `${numDelta > 0 ? '+' : ''}${numDelta} ₫ (${reason})`]
+      );
+      return { status: 200, body: { ok: true, balance: nextBalance } };
+    });
+    res.status(out.status).json(out.body);
+  } catch {
+    res.status(500).json({ error: 'Lỗi điều chỉnh số dư.' });
+  }
+});
+
+app.post('/api/admin/users/:id/toggle-status', requireAdmin, async (req: Request, res: Response) => {
+  const uid = Number(req.params.id);
+  if (uid === req.user!.id) return res.status(400).json({ error: 'Không thể tự khóa tài khoản của chính mình.' });
+  const user = await db.queryOne<{ username: string; status: 'active' | 'locked' }>(
+    `SELECT username, status FROM users WHERE id = $1`,
+    [uid]
+  );
+  if (!user) return res.status(404).json({ error: 'Không tìm thấy user.' });
+  const next = user.status === 'active' ? 'locked' : 'active';
+  await db.query(`UPDATE users SET status = $1 WHERE id = $2`, [next, uid]);
+  await logAdmin(req.user!, 'TOGGLE_USER_STATUS', user.username, `Đổi trạng thái thành ${next}`);
+  res.json({ ok: true, status: next });
+});
+
+// Orders Management
+app.get('/api/admin/orders', requireAdmin, async (_req: Request, res: Response) => {
+  const { rows: accountOrders } = await db.query(
+    `SELECT o.*, u.username, p.name AS product_name
+     FROM orders o JOIN users u ON u.id = o.user_id JOIN products p ON p.id = o.product_id
+     ORDER BY o.id DESC LIMIT 100`
+  );
+  const { rows: serviceOrders } = await db.query(
+    `SELECT so.*, u.username, p.name AS product_name
+     FROM service_orders so JOIN users u ON u.id = so.user_id JOIN products p ON p.id = so.product_id
+     ORDER BY so.id DESC LIMIT 100`
+  );
+  const { rows: itemOrders } = await db.query(
+    `SELECT io.*, u.username, p.name AS product_name
+     FROM item_orders io JOIN users u ON u.id = io.user_id JOIN products p ON p.id = io.product_id
+     ORDER BY io.id DESC LIMIT 100`
+  );
+  res.json({ accountOrders, serviceOrders, itemOrders });
+});
+
+app.post('/api/admin/service-orders/:id/status', requireAdmin, async (req: Request, res: Response) => {
+  const { status, adminNote = '' } = req.body ?? {};
+  await db.query(`UPDATE service_orders SET status = $1, admin_note = $2 WHERE id = $3`, [
+    String(status),
+    String(adminNote),
+    Number(req.params.id),
+  ]);
+  await logAdmin(req.user!, 'UPDATE_SERVICE_ORDER', `#${req.params.id}`, `Trạng thái -> ${status}`);
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/item-orders/:id/status', requireAdmin, async (req: Request, res: Response) => {
+  const { status } = req.body ?? {};
+  await db.query(`UPDATE item_orders SET status = $1 WHERE id = $2`, [
+    String(status),
+    Number(req.params.id),
+  ]);
+  await logAdmin(req.user!, 'UPDATE_ITEM_ORDER', `#${req.params.id}`, `Trạng thái -> ${status}`);
+  res.json({ ok: true });
+});
+
+// News Management
+app.post('/api/admin/news', requireAdmin, async (req: Request, res: Response) => {
+  const { title, summary = '', body, thumbnail = '/art/news-security.svg' } = req.body ?? {};
+  if (!title || !body) return res.status(400).json({ error: 'Vui lòng nhập tiêu đề và nội dung.' });
+  const slug = `${slugify(title)}-${Date.now().toString().slice(-4)}`;
+  const r = await db.queryOne<{ id: number }>(
+    `INSERT INTO news (title, slug, summary, body, thumbnail) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+    [String(title).trim(), slug, String(summary).trim(), String(body), String(thumbnail)]
+  );
+  await logAdmin(req.user!, 'CREATE_NEWS', slug, `Đăng bài "${title}"`);
+  res.status(201).json({ id: r!.id });
+});
+
+app.put('/api/admin/news/:id', requireAdmin, async (req: Request, res: Response) => {
+  const { title, summary = '', body, thumbnail = '/art/news-security.svg' } = req.body ?? {};
+  await db.query(`UPDATE news SET title = $1, summary = $2, body = $3, thumbnail = $4 WHERE id = $5`, [
+    String(title).trim(),
+    String(summary).trim(),
+    String(body),
+    String(thumbnail),
+    Number(req.params.id),
+  ]);
+  await logAdmin(req.user!, 'UPDATE_NEWS', String(req.params.id), `Cập nhật bài "${title}"`);
+  res.json({ ok: true });
+});
+
+app.delete('/api/admin/news/:id', requireAdmin, async (req: Request, res: Response) => {
+  await db.query(`DELETE FROM news WHERE id = $1`, [Number(req.params.id)]);
+  await logAdmin(req.user!, 'DELETE_NEWS', String(req.params.id), 'Xóa bài viết tin tức');
+  res.json({ ok: true });
+});
+
+// Settings Management
+app.get('/api/admin/settings', requireAdmin, async (_req: Request, res: Response) => {
+  res.json({ settings: await getAllSettings() });
+});
+
+app.put('/api/admin/settings', requireAdmin, async (req: Request, res: Response) => {
+  const entries = req.body?.settings as Record<string, string> | undefined;
+  if (!entries) return res.status(400).json({ error: 'Dữ liệu cài đặt không hợp lệ.' });
+  await db.withTransaction(async (tx) => {
+    for (const [k, v] of Object.entries(entries)) {
+      const val = typeof v === 'string' ? v : JSON.stringify(v);
+      await tx.query(
+        `INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+        [k, val]
+      );
+    }
+    await tx.query(
+      `INSERT INTO admin_logs (admin_id, admin_username, action, target, detail) VALUES ($1, $2, 'UPDATE_SETTINGS', 'settings', 'Cập nhật cấu hình giao diện & shop')`,
+      [req.user!.id, req.user!.username]
+    );
+  });
+  res.json({ ok: true });
+});
+
+// Affiliate & Rewards Management
+app.get('/api/admin/affiliate-and-rewards', requireAdmin, async (_req: Request, res: Response) => {
+  const { rows: rewards } = await db.query(
+    `SELECT r.*, u.username FROM reward_withdrawals r JOIN users u ON u.id = r.user_id ORDER BY r.id DESC`
+  );
+  const { rows: payouts } = await db.query(
+    `SELECT ap.*, u.username FROM affiliate_payouts ap JOIN users u ON u.id = ap.user_id ORDER BY ap.id DESC`
+  );
+  const settings = await getAllSettings();
+  res.json({ rewards, payouts, affiliateRate: settings.affiliate_rate_percent || '5' });
+});
+
+app.post('/api/admin/rewards/:id/decision', requireAdmin, async (req: Request, res: Response) => {
+  const { decision, adminNote = '' } = req.body ?? {};
+  await db.query(`UPDATE reward_withdrawals SET status = $1, admin_note = $2 WHERE id = $3`, [
+    String(decision),
+    String(adminNote),
+    Number(req.params.id),
+  ]);
+  await logAdmin(req.user!, 'DECIDE_REWARD', `#${req.params.id}`, `Trạng thái -> ${decision}`);
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/affiliate-payouts/:id/decision', requireAdmin, async (req: Request, res: Response) => {
+  const { decision } = req.body ?? {};
+  const id = Number(req.params.id);
+  try {
+    const out = await db.withTransaction(async (tx) => {
+      const payout = await tx.queryOne<{ id: number; user_id: number; amount: number; status: string }>(
+        `SELECT * FROM affiliate_payouts WHERE id = $1 FOR UPDATE`,
+        [id]
+      );
+      if (!payout || payout.status !== 'pending') {
+        return { status: 400, body: { error: 'Yêu cầu không tồn tại hoặc đã xử lý.' } };
+      }
+      await tx.query(`UPDATE affiliate_payouts SET status = $1 WHERE id = $2`, [String(decision), id]);
+      if (decision === 'rejected') {
+        await tx.query(`UPDATE users SET commission_balance = commission_balance + $1 WHERE id = $2`, [
+          payout.amount,
+          payout.user_id,
+        ]);
+      } else if (decision === 'approved') {
+        await tx.query(`UPDATE users SET balance = balance + $1 WHERE id = $2`, [payout.amount, payout.user_id]);
+        const u = await tx.queryOne<{ balance: number }>(`SELECT balance FROM users WHERE id = $1`, [payout.user_id]);
+        await tx.query(
+          `INSERT INTO transactions (user_id, amount, note, balance_after) VALUES ($1, $2, $3, $4)`,
+          [payout.user_id, payout.amount, `Chi trả hoa hồng tiếp thị #${id}`, u!.balance]
+        );
+      }
+      await tx.query(
+        `INSERT INTO admin_logs (admin_id, admin_username, action, target, detail) VALUES ($1, $2, 'DECIDE_AFFILIATE_PAYOUT', $3, $4)`,
+        [req.user!.id, req.user!.username, `#${id}`, `${decision} ${payout.amount} ₫`]
+      );
+      return { status: 200, body: { ok: true } };
+    });
+    res.status(out.status).json(out.body);
+  } catch {
+    res.status(500).json({ error: 'Lỗi xử lý hoa hồng.' });
+  }
+});
+
+app.get('/api/admin/logs', requireAdmin, async (_req: Request, res: Response) => {
+  const { rows } = await db.query(`SELECT * FROM admin_logs ORDER BY id DESC LIMIT 100`);
+  res.json({ logs: rows });
+});
+
+// Admin Image Upload -> Cloudinary (if configured) -> ImgBB (if configured)
+app.post('/api/admin/upload', requireAdmin, async (req: Request, res: Response) => {
+  const { dataUrl = '' } = req.body ?? {};
+  const match = String(dataUrl).match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) {
+    return res.status(400).json({ error: 'Định dạng ảnh không hợp lệ (chỉ hỗ trợ PNG, JPG, WEBP, GIF).' });
+  }
+  const base64Data = match[2];
+  const buf = Buffer.from(base64Data, 'base64');
+  if (buf.length > 5 * 1024 * 1024) {
+    return res.status(400).json({ error: 'Ảnh vượt quá giới hạn 5MB.' });
+  }
+
+  const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
+  const cloudPreset = process.env.CLOUDINARY_UPLOAD_PRESET?.trim();
+  const cloudKey = process.env.CLOUDINARY_API_KEY?.trim();
+  const cloudSecret = process.env.CLOUDINARY_API_SECRET?.trim();
+  const imgbbKey = process.env.IMGBB_API_KEY?.trim();
+
+  try {
+    // 1. Cloudinary Cloud Storage
+    if (cloudName && ((cloudKey && cloudSecret) || cloudPreset)) {
+      const form = new FormData();
+      form.append('file', String(dataUrl));
+      form.append('folder', 'shopminh5');
+
+      if (cloudKey && cloudSecret) {
+        const timestamp = Math.floor(Date.now() / 1000);
+        const toSign = `folder=shopminh5&timestamp=${timestamp}${cloudSecret}`;
+        const signature = crypto.createHash('sha1').update(toSign).digest('hex');
+        form.append('api_key', cloudKey);
+        form.append('timestamp', String(timestamp));
+        form.append('signature', signature);
+      } else if (cloudPreset) {
+        form.append('upload_preset', cloudPreset);
+      }
+
+      const upRes = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, {
+        method: 'POST',
+        body: form,
+      });
+      const upData = (await upRes.json()) as { secure_url?: string; error?: { message?: string } };
+      if (!upRes.ok || !upData.secure_url) {
+        return res.status(502).json({
+          error: `Cloudinary lỗi: ${upData.error?.message || upRes.statusText}`,
+        });
+      }
+      await logAdmin(req.user!, 'UPLOAD_IMAGE_CLOUD', upData.secure_url, 'Cloudinary');
+      return res.status(201).json({ url: upData.secure_url, provider: 'cloudinary' });
+    }
+
+    // 2. ImgBB Cloud Storage
+    if (imgbbKey) {
+      const form = new FormData();
+      form.append('image', base64Data);
+      const upRes = await fetch(`https://api.imgbb.com/1/upload?key=${encodeURIComponent(imgbbKey)}`, {
+        method: 'POST',
+        body: form,
+      });
+      const upData = (await upRes.json()) as { data?: { url?: string }; error?: { message?: string } };
+      if (!upRes.ok || !upData.data?.url) {
+        return res.status(502).json({
+          error: `ImgBB lỗi: ${upData.error?.message || upRes.statusText}`,
+        });
+      }
+      await logAdmin(req.user!, 'UPLOAD_IMAGE_CLOUD', upData.data.url, 'ImgBB');
+      return res.status(201).json({ url: upData.data.url, provider: 'imgbb' });
+    }
+
+    return res.status(503).json({
+      error: 'Chưa cấu hình Cloudinary hoặc ImgBB (CLOUDINARY_CLOUD_NAME / IMGBB_API_KEY) để lưu ảnh.',
+    });
+  } catch (err) {
+    console.error('Upload error:', err);
+    return res.status(500).json({ error: 'Lỗi tải ảnh lên cloud.' });
+  }
+});
+
+export { app };
+export default app;
