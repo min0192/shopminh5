@@ -513,7 +513,7 @@ export const DepositPage: React.FC = () => {
                   <tr key={d.id}>
                     <td className="px-4 py-3 font-semibold">
                       {d.method === 'bank'
-                        ? 'Ngân hàng (VIB)'
+                        ? 'Ngân hàng (VietQR)'
                         : d.method === 'perfect_money'
                         ? 'Perfect Money'
                         : 'Thẻ cào'}

@@ -1316,7 +1316,7 @@ export const AdminPage: React.FC = () => {
                         <td className="px-4 py-3 font-bold">{d.username}</td>
                         <td className="px-4 py-3">
                           {d.method === 'bank'
-                            ? 'Ngân hàng (VIB)'
+                            ? 'Ngân hàng (VietQR)'
                             : d.method === 'perfect_money'
                             ? 'Perfect Money'
                             : 'Thẻ cào'}
@@ -1647,10 +1647,10 @@ export const AdminPage: React.FC = () => {
                   { key: 'change_pass_guide_link', label: 'Link Đổi mật khẩu acc' },
                   { key: 'support_hours', label: 'Giờ hỗ trợ' },
                   { key: 'bank_name', label: 'Tên Ngân hàng nhận tiền' },
-                  { key: 'bank_bin', label: 'Mã BIN VietQR (VIB là 970441)' },
-                  { key: 'bank_account_no', label: 'Số tài khoản VIB' },
-                  { key: 'bank_account_name', label: 'Tên chủ tài khoản VIB (không dấu)' },
-                  { key: 'bank_webhook_token', label: 'Token Webhook SePay/Casso (tuỳ chọn)' },
+                  { key: 'bank_bin', label: 'Mã BIN VietQR (MB Bank: 970422, VIB: 970441)' },
+                  { key: 'bank_account_no', label: 'Số tài khoản Ngân hàng' },
+                  { key: 'bank_account_name', label: 'Tên chủ tài khoản (không dấu)' },
+                  { key: 'bank_webhook_token', label: 'Token Webhook SePay/Casso (API Key)' },
                   { key: 'pm_account', label: 'Ví Perfect Money nhận tiền' },
                   { key: 'min_deposit_vnd', label: 'Nạp tối thiểu (VNĐ)' },
                   { key: 'marquee_announce', label: 'Chữ chạy Thông Báo' },

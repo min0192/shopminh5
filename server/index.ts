@@ -838,9 +838,9 @@ app.get('/api/user/deposits/active-qr', requireAuth, async (req: Request, res: R
     return res.json({ activeQr: null });
   }
   const settings = await getAllSettings();
-  const bankName = settings.bank_name || 'Ngân hàng Quốc Tế Việt Nam (VIB)';
-  const bankBin = settings.bank_bin || '970441';
-  const accountNo = settings.bank_account_no || '0855809219';
+  const bankName = settings.bank_name || 'Ngân hàng TMCP Quân đội (MB Bank)';
+  const bankBin = settings.bank_bin || '970422';
+  const accountNo = settings.bank_account_no || '780192';
   const accountName = settings.bank_account_name || 'DOAN TUAN MINH';
 
   res.json({
@@ -867,8 +867,8 @@ app.post('/api/user/deposits/bank-qr', requireAuth, async (req: Request, res: Re
     return res.status(400).json({ error: `Số tiền nạp tối thiểu là ${minVnd.toLocaleString('vi-VN')} ₫.` });
   }
 
-  const bankName = settings.bank_name || 'Ngân hàng Quốc Tế Việt Nam (VIB)';
-  const bankBin = settings.bank_bin || '970441';
+  const bankName = settings.bank_name || 'Ngân hàng TMCP Quân đội (MB Bank)';
+  const bankBin = settings.bank_bin || '970422';
   const accountNo = (settings.bank_account_no || '').trim();
   const accountName = (settings.bank_account_name || '').trim();
   if (!accountNo || !accountName) {
@@ -884,7 +884,7 @@ app.post('/api/user/deposits/bank-qr', requireAuth, async (req: Request, res: Re
   );
 
   const transferCode = `SM5${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-  const masked = `VIB • ${transferCode}`;
+  const masked = `${bankName} • ${transferCode}`;
   const detailJson = JSON.stringify({
     bankName,
     bankBin,
@@ -925,8 +925,8 @@ app.post('/api/user/deposits/bank-qr/:id/expire', requireAuth, async (req: Reque
   res.json({ ok: true });
 });
 
-// Optional SePay / Casso Webhook for automatic VIB bank transfer confirmation
-app.post('/api/webhooks/bank', async (req: Request, res: Response) => {
+// Optional SePay / Casso Webhook for automatic bank transfer confirmation
+async function handleBankWebhook(req: Request, res: Response) {
   const settings = await getAllSettings();
   const expectedToken = (process.env.BANK_WEBHOOK_TOKEN || settings.bank_webhook_token || '').trim();
   if (!expectedToken) {
@@ -984,14 +984,14 @@ app.post('/api/webhooks/bank', async (req: Request, res: Response) => {
       const [matched] = candidates.splice(idx, 1);
 
       await tx.query(
-        `UPDATE deposits SET status = 'approved', admin_note = 'Tự động duyệt qua Webhook VIB', updated_at = NOW() WHERE id = $1`,
+        `UPDATE deposits SET status = 'approved', admin_note = 'Tự động duyệt qua Webhook Ngân hàng', updated_at = NOW() WHERE id = $1`,
         [matched.id]
       );
       await tx.query(`UPDATE users SET balance = balance + $1 WHERE id = $2`, [matched.amount, matched.user_id]);
       const user = await tx.queryOne<{ balance: number }>(`SELECT balance FROM users WHERE id = $1`, [matched.user_id]);
       await tx.query(
         `INSERT INTO transactions (user_id, amount, note, balance_after) VALUES ($1, $2, $3, $4)`,
-        [matched.user_id, matched.amount, `Nạp Ngân hàng VIB (${matched.transfer_code})`, user!.balance]
+        [matched.user_id, matched.amount, `Nạp Ngân hàng (${matched.transfer_code})`, user!.balance]
       );
       approvedIds.push(matched.id);
     }
@@ -1000,7 +1000,10 @@ app.post('/api/webhooks/bank', async (req: Request, res: Response) => {
   });
 
   res.json({ ok: true, ...result });
-});
+}
+
+app.post('/api/webhooks/bank', handleBankWebhook);
+app.post('/functions/v1/sepay-webhook', handleBankWebhook);
 
 app.post('/api/user/deposits/perfect-money', requireAuth, async (req: Request, res: Response) => {
   const { usdAmount, batchCode, senderAccount } = req.body ?? {};
@@ -1503,7 +1506,7 @@ app.post('/api/admin/deposits/:id/decision', requireAdmin, async (req: Request, 
         await tx.query(`UPDATE users SET balance = balance + $1 WHERE id = $2`, [dep.amount, dep.user_id]);
         const user = await tx.queryOne<{ balance: number }>(`SELECT balance FROM users WHERE id = $1`, [dep.user_id]);
         const methodLabel =
-          dep.method === 'bank' ? 'Ngân hàng VIB' : dep.method === 'card' ? 'Thẻ cào' : 'Perfect Money';
+          dep.method === 'bank' ? 'Ngân hàng' : dep.method === 'card' ? 'Thẻ cào' : 'Perfect Money';
         await tx.query(
           `INSERT INTO transactions (user_id, amount, note, balance_after) VALUES ($1, $2, $3, $4)`,
           [dep.user_id, dep.amount, `Duyệt nạp ${methodLabel} #${dep.id}`, user!.balance]
