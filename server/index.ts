@@ -427,7 +427,8 @@ app.get('/api/store/home', async (_req: Request, res: Response) => {
     };
   }).filter((g) => g.products.length > 0);
 
-  res.json({ settings, topDeposits, recentPurchases, groups });
+  const { bank_webhook_token: _secretWebhookToken, ...publicSettings } = settings;
+  res.json({ settings: publicSettings, topDeposits, recentPurchases, groups });
 });
 
 app.get('/api/store/products/:slug', async (req: Request, res: Response) => {
@@ -932,16 +933,32 @@ app.post('/api/webhooks/bank', async (req: Request, res: Response) => {
     return res.status(503).json({ error: 'Webhook ngân hàng chưa được cấu hình token.' });
   }
   const authHeader = String(req.headers.authorization || '');
-  const tokenHeader = String(req.headers['x-webhook-token'] || '');
+  const tokenHeader = String(req.headers['x-webhook-token'] || req.headers['secure-token'] || '');
   const provided = tokenHeader || authHeader.replace(/^Apikey\s+/i, '').replace(/^Bearer\s+/i, '').trim();
-  if (provided !== expectedToken) {
+  const expectedBuf = Buffer.from(expectedToken, 'utf8');
+  const providedBuf = Buffer.from(provided, 'utf8');
+  if (!provided || providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
     return res.status(401).json({ error: 'Webhook token không hợp lệ.' });
   }
 
-  const content = String(req.body?.content || req.body?.description || '').toUpperCase();
-  const transferAmount = Number(req.body?.transferAmount || req.body?.amount || 0);
-  if (!content || transferAmount <= 0) {
-    return res.status(400).json({ error: 'Thiếu nội dung hoặc số tiền giao dịch.' });
+  // Support both SePay single payload and Casso { data: [...] } batch payload
+  const rawItems: Array<Record<string, unknown>> = Array.isArray(req.body?.data)
+    ? req.body.data
+    : [req.body ?? {}];
+
+  const incomingTransfers = rawItems
+    .filter((item) => {
+      const tType = String(item?.transferType || '').toLowerCase();
+      return !tType || tType === 'in';
+    })
+    .map((item) => ({
+      content: String(item?.content || item?.description || '').toUpperCase(),
+      transferAmount: Number(item?.transferAmount || item?.amount || 0),
+    }))
+    .filter((t) => t.content && Number.isFinite(t.transferAmount) && t.transferAmount > 0);
+
+  if (incomingTransfers.length === 0) {
+    return res.status(200).json({ ok: true, matched: false, reason: 'No incoming positive transfer' });
   }
 
   await expireStaleBankDeposits();
@@ -958,22 +975,28 @@ app.post('/api/webhooks/bank', async (req: Request, res: Response) => {
        FOR UPDATE`
     );
 
-    const matched = candidates.find(
-      (c) => c.transfer_code && content.includes(c.transfer_code.toUpperCase()) && transferAmount >= c.amount
-    );
-    if (!matched) return { matched: false };
+    const approvedIds: number[] = [];
+    for (const txItem of incomingTransfers) {
+      const idx = candidates.findIndex(
+        (c) => c.transfer_code && txItem.content.includes(c.transfer_code.toUpperCase()) && txItem.transferAmount >= c.amount
+      );
+      if (idx === -1) continue;
+      const [matched] = candidates.splice(idx, 1);
 
-    await tx.query(
-      `UPDATE deposits SET status = 'approved', admin_note = 'Tự động duyệt qua Webhook VIB', updated_at = NOW() WHERE id = $1`,
-      [matched.id]
-    );
-    await tx.query(`UPDATE users SET balance = balance + $1 WHERE id = $2`, [matched.amount, matched.user_id]);
-    const user = await tx.queryOne<{ balance: number }>(`SELECT balance FROM users WHERE id = $1`, [matched.user_id]);
-    await tx.query(
-      `INSERT INTO transactions (user_id, amount, note, balance_after) VALUES ($1, $2, $3, $4)`,
-      [matched.user_id, matched.amount, `Nạp Ngân hàng VIB (${matched.transfer_code})`, user!.balance]
-    );
-    return { matched: true, depositId: matched.id };
+      await tx.query(
+        `UPDATE deposits SET status = 'approved', admin_note = 'Tự động duyệt qua Webhook VIB', updated_at = NOW() WHERE id = $1`,
+        [matched.id]
+      );
+      await tx.query(`UPDATE users SET balance = balance + $1 WHERE id = $2`, [matched.amount, matched.user_id]);
+      const user = await tx.queryOne<{ balance: number }>(`SELECT balance FROM users WHERE id = $1`, [matched.user_id]);
+      await tx.query(
+        `INSERT INTO transactions (user_id, amount, note, balance_after) VALUES ($1, $2, $3, $4)`,
+        [matched.user_id, matched.amount, `Nạp Ngân hàng VIB (${matched.transfer_code})`, user!.balance]
+      );
+      approvedIds.push(matched.id);
+    }
+
+    return { matched: approvedIds.length > 0, depositIds: approvedIds };
   });
 
   res.json({ ok: true, ...result });
