@@ -352,17 +352,7 @@ export const AdminPage: React.FC = () => {
             </button>
           </form>
 
-          <div className="flex items-center justify-between pt-2 border-t border-slate-800 text-xs">
-            <button
-              type="button"
-              onClick={() => {
-                setLoginUser('admin');
-                setLoginPass('admin123');
-              }}
-              className="text-violet-400 hover:underline font-semibold cursor-pointer"
-            >
-              Điền nhanh demo (admin)
-            </button>
+          <div className="flex items-center justify-end pt-2 border-t border-slate-800 text-xs">
             <button
               type="button"
               onClick={() => navigate('/home')}

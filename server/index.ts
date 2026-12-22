@@ -2,6 +2,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import cookieParser from 'cookie-parser';
 import crypto from 'node:crypto';
 import { db } from './db.ts';
+import { generateRandomPassword, isEmailConfigured, sendPasswordResetEmail } from './mailer.ts';
 import {
   checkRateLimit,
   decryptSensitive,
@@ -126,19 +127,42 @@ app.get('/api/auth/me', (req: Request, res: Response) => {
   res.json({ user: req.user ?? null });
 });
 
+app.get('/api/auth/check-username', async (req: Request, res: Response) => {
+  const cleanUser = String(req.query.username || '').trim();
+  if (!/^[a-zA-Z0-9_]{4,24}$/.test(cleanUser)) {
+    return res.json({ valid: false, available: false, error: 'Tên tài khoản cần 4-24 ký tự (chữ, số, dấu gạch dưới).' });
+  }
+  const existing = await db.queryOne(`SELECT id FROM users WHERE LOWER(username) = LOWER($1)`, [cleanUser]);
+  return res.json({
+    valid: true,
+    available: !existing,
+    error: existing ? 'Tên tài khoản đã tồn tại.' : null,
+  });
+});
+
 app.post('/api/auth/register', async (req: Request, res: Response) => {
   const { username, password, email = '', refCode = '' } = req.body ?? {};
   const cleanUser = String(username || '').trim();
   const cleanPass = String(password || '');
+  const cleanEmail = String(email || '').trim().toLowerCase();
+
   if (!/^[a-zA-Z0-9_]{4,24}$/.test(cleanUser)) {
     return res.status(400).json({ error: 'Tên tài khoản phải từ 4-24 ký tự (chữ, số, dấu gạch dưới).' });
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return res.status(400).json({ error: 'Vui lòng nhập địa chỉ email hợp lệ để dùng khi khôi phục mật khẩu.' });
   }
   if (cleanPass.length < 6) {
     return res.status(400).json({ error: 'Mật khẩu phải có ít nhất 6 ký tự.' });
   }
+
   const existing = await db.queryOne(`SELECT id FROM users WHERE LOWER(username) = LOWER($1)`, [cleanUser]);
   if (existing) {
-    return res.status(409).json({ error: 'Tên tài khoản đã tồn tại.' });
+    return res.status(409).json({ error: 'Tên tài khoản đã tồn tại. Vui lòng chọn tên khác.' });
+  }
+  const existingEmail = await db.queryOne(`SELECT id FROM users WHERE LOWER(email) = LOWER($1)`, [cleanEmail]);
+  if (existingEmail) {
+    return res.status(409).json({ error: 'Email này đã được sử dụng cho tài khoản khác.' });
   }
 
   let referredBy: number | null = null;
@@ -151,12 +175,21 @@ app.post('/api/auth/register', async (req: Request, res: Response) => {
   }
 
   const newRefCode = `${cleanUser.toUpperCase().slice(0, 6)}${Math.floor(10 + Math.random() * 89)}`;
-  const user = await db.queryOne<AuthUser>(
-    `INSERT INTO users (username, email, password_hash, balance, commission_balance, role, ref_code, referred_by, status)
-     VALUES ($1, $2, $3, 0, 0, 'member', $4, $5, 'active')
-     RETURNING id, username, email, balance, commission_balance, role, ref_code, status, created_at`,
-    [cleanUser, String(email).trim(), hashPassword(cleanPass), newRefCode, referredBy]
-  );
+  let user: AuthUser | null = null;
+  try {
+    user = await db.queryOne<AuthUser>(
+      `INSERT INTO users (username, email, password_hash, balance, commission_balance, role, ref_code, referred_by, status)
+       VALUES ($1, $2, $3, 0, 0, 'member', $4, $5, 'active')
+       RETURNING id, username, email, balance, commission_balance, role, ref_code, status, created_at`,
+      [cleanUser, cleanEmail, hashPassword(cleanPass), newRefCode, referredBy]
+    );
+  } catch (err: unknown) {
+    const pgCode = (err as { code?: string })?.code;
+    if (pgCode === '23505') {
+      return res.status(409).json({ error: 'Tên tài khoản hoặc email đã tồn tại.' });
+    }
+    throw err;
+  }
 
   const token = signSession({ uid: user!.id, role: 'member', exp: Date.now() + 7 * 24 * 3600 * 1000 });
   res.cookie('shop_session', token, {
@@ -210,27 +243,62 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/auth/social-demo', async (req: Request, res: Response) => {
-  const { provider = 'Google' } = req.body ?? {};
-  const uname = `${String(provider).toLowerCase().replace(/[^a-z]/g, '')}_demo`;
-  let userRow = await db.queryOne<AuthUser>(
-    `SELECT id, username, email, balance, commission_balance, role, ref_code, status, created_at FROM users WHERE username = $1`,
-    [uname]
+app.post('/api/auth/forgot-password', async (req: Request, res: Response) => {
+  const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return res.status(400).json({ error: 'Vui lòng nhập địa chỉ email hợp lệ.' });
+  }
+
+  const clientIp = String(req.headers['cf-connecting-ip'] || req.ip || 'unknown');
+  const rate = checkRateLimit(`forgot:${clientIp}:${cleanEmail}`, 5, 10 * 60 * 1000);
+  if (!rate.allowed) {
+    return res.status(429).json({
+      error: `Bạn gửi yêu cầu quá nhanh. Vui lòng thử lại sau ${rate.retryAfterSec} giây.`,
+    });
+  }
+
+  const userRow = await db.queryOne<{ id: number; username: string; email: string; status: string }>(
+    `SELECT id, username, email, status FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1`,
+    [cleanEmail]
   );
   if (!userRow) {
-    userRow = await db.queryOne<AuthUser>(
-      `INSERT INTO users (username, email, password_hash, balance, commission_balance, role, ref_code, status)
-       VALUES ($1, $2, $3, 200000, 0, 'member', $4, 'active')
-       RETURNING id, username, email, balance, commission_balance, role, ref_code, status, created_at`,
-      [uname, `${uname}@example.com`, hashPassword('social_demo_secret'), `${uname.toUpperCase().slice(0, 6)}88`]
-    );
+    return res.status(404).json({ error: 'Không tìm thấy tài khoản nào đăng ký với email này.' });
   }
-  if (userRow!.status === 'locked') {
-    return res.status(403).json({ error: 'Tài khoản đã bị khóa.' });
+  if (userRow.status === 'locked') {
+    return res.status(403).json({ error: 'Tài khoản của bạn đang bị khóa. Vui lòng liên hệ hỗ trợ.' });
   }
-  const token = signSession({ uid: userRow!.id, role: userRow!.role, exp: Date.now() + 7 * 24 * 3600 * 1000 });
-  res.cookie('shop_session', token, { httpOnly: true, sameSite: 'lax', maxAge: 7 * 24 * 3600 * 1000, path: '/' });
-  res.json({ user: userRow, redirectTo: '/home' });
+
+  if (!isEmailConfigured()) {
+    return res.status(503).json({
+      error: 'Hệ thống chưa cấu hình máy chủ gửi email (SMTP_USER/SMTP_PASS hoặc RESEND_API_KEY). Vui lòng liên hệ Admin qua Zalo để hỗ trợ.',
+    });
+  }
+
+  const newPassword = generateRandomPassword(10);
+  const settings = await getAllSettings();
+  try {
+    await sendPasswordResetEmail({
+      to: userRow.email,
+      username: userRow.username,
+      newPassword,
+      shopName: settings.shop_name || 'SHOPMINH5',
+    });
+  } catch (err) {
+    console.error('Forgot password mail error:', err);
+    return res.status(502).json({
+      error: 'Không thể gửi email lúc này. Vui lòng kiểm tra cấu hình SMTP/Email hoặc thử lại sau.',
+    });
+  }
+
+  await db.query(`UPDATE users SET password_hash = $1 WHERE id = $2`, [
+    hashPassword(newPassword),
+    userRow.id,
+  ]);
+
+  res.json({
+    ok: true,
+    message: 'Hệ thống đã đổi sang mật khẩu mới ngẫu nhiên và gửi về email của bạn. Vui lòng kiểm tra hộp thư (kể cả mục Spam).',
+  });
 });
 
 app.post('/api/auth/logout', (_req: Request, res: Response) => {
