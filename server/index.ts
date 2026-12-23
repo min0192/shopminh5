@@ -1077,44 +1077,6 @@ async function handleBankWebhook(req: Request, res: Response) {
 app.post('/api/webhooks/bank', handleBankWebhook);
 app.post('/functions/v1/sepay-webhook', handleBankWebhook);
 
-app.post('/api/user/deposits/perfect-money', requireAuth, async (req: Request, res: Response) => {
-  const { usdAmount, batchCode, senderAccount } = req.body ?? {};
-  const usd = Number(usdAmount);
-  const settings = await getAllSettings();
-  const rate = Number(settings.pm_usd_rate || 25000);
-  const minVnd = Number(settings.min_deposit_vnd || 10000);
-  const vndAmount = Math.round(usd * rate);
-
-  if (!Number.isFinite(usd) || usd <= 0 || vndAmount < minVnd) {
-    return res.status(400).json({
-      error: `Số tiền quy đổi tối thiểu phải đạt ${minVnd.toLocaleString('vi-VN')} ₫.`,
-    });
-  }
-  if (!batchCode || String(batchCode).trim().length < 4) {
-    return res.status(400).json({ error: 'Vui lòng nhập mã giao dịch (Batch) Perfect Money hợp lệ.' });
-  }
-
-  const cleanBatch = String(batchCode).trim();
-  const masked = `PM #${cleanBatch.slice(0, 6)}*** (${usd} USD)`;
-
-  await db.query(
-    `INSERT INTO deposits (user_id, method, amount, usd_amount, detail_enc, detail_masked, status)
-     VALUES ($1, 'perfect_money', $2, $3, $4, $5, 'pending')`,
-    [
-      req.user!.id,
-      vndAmount,
-      usd,
-      encryptSensitive(JSON.stringify({ batchCode: cleanBatch, senderAccount: String(senderAccount || '').trim(), usd })),
-      masked,
-    ]
-  );
-
-  res.status(201).json({
-    ok: true,
-    message: 'Đã ghi nhận yêu cầu nạp Perfect Money! Hệ thống/Admin sẽ duyệt và cộng số dư.',
-  });
-});
-
 app.get('/api/user/service-orders', requireAuth, async (req: Request, res: Response) => {
   const { rows } = await db.query(
     `SELECT so.*, p.name AS product_name

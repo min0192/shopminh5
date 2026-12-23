@@ -1284,7 +1284,6 @@ export const AdminPage: React.FC = () => {
                 >
                   <option value="">Tất cả phương thức</option>
                   <option value="bank">Ngân hàng (VietQR)</option>
-                  <option value="perfect_money">Perfect Money</option>
                 </select>
               </div>
 
@@ -1645,7 +1644,6 @@ export const AdminPage: React.FC = () => {
                   { key: 'bank_account_no', label: 'Số tài khoản Ngân hàng' },
                   { key: 'bank_account_name', label: 'Tên chủ tài khoản (không dấu)' },
                   { key: 'bank_webhook_token', label: 'Token Webhook SePay/Casso (API Key)' },
-                  { key: 'pm_account', label: 'Ví Perfect Money nhận tiền' },
                   { key: 'min_deposit_vnd', label: 'Nạp tối thiểu (VNĐ)' },
                   { key: 'marquee_announce', label: 'Chữ chạy Thông Báo' },
                   { key: 'popup_content', label: 'Nội dung Popup trang chủ' },
