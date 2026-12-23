@@ -27,6 +27,8 @@ import {
   Shield,
   Pencil,
   Upload,
+  BarChart3,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { apiFetch, formatVnd } from '../lib/api';
 import { useApp } from '../context/AppContext';
@@ -47,7 +49,7 @@ const TABS: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
   { id: 'overview', label: 'Tổng quan', icon: <LayoutDashboard className="w-4 h-4" /> },
   { id: 'catalog', label: 'Nhóm & Sản phẩm', icon: <FolderKanban className="w-4 h-4" /> },
   { id: 'stock', label: 'Kho tài khoản', icon: <Database className="w-4 h-4" /> },
-  { id: 'deposits', label: 'Duyệt nạp tiền', icon: <Wallet className="w-4 h-4" /> },
+  { id: 'deposits', label: 'Tổng lịch sử nạp', icon: <Wallet className="w-4 h-4" /> },
   { id: 'users', label: 'Người dùng', icon: <Users className="w-4 h-4" /> },
   { id: 'orders', label: 'Đơn hàng', icon: <ShoppingBag className="w-4 h-4" /> },
   { id: 'news', label: 'Tin tức', icon: <Newspaper className="w-4 h-4" /> },
@@ -72,6 +74,17 @@ export const AdminPage: React.FC = () => {
   // Overview state
   const [overview, setOverview] = useState<{
     totalRevenue: number;
+    totalApprovedDeposits?: number;
+    currentMonthRevenue?: number;
+    currentMonthDeposits?: number;
+    monthlyStats?: Array<{
+      monthKey: string;
+      monthLabel: string;
+      orderRevenue: number;
+      orderCount: number;
+      depositTotal: number;
+      depositCount: number;
+    }>;
     totalOrders: number;
     totalUsers: number;
     pendingDeposits: number;
@@ -169,6 +182,14 @@ export const AdminPage: React.FC = () => {
   >([]);
   const [depStatusFilter, setDepStatusFilter] = useState('');
   const [depMethodFilter, setDepMethodFilter] = useState('');
+  const [depSearch, setDepSearch] = useState('');
+  const [depDateFrom, setDepDateFrom] = useState('');
+  const [depDateTo, setDepDateTo] = useState('');
+  const [depSummary, setDepSummary] = useState<{
+    totalCount: number;
+    filteredTotalAmount: number;
+    approvedTotalAmount: number;
+  }>({ totalCount: 0, filteredTotalAmount: 0, approvedTotalAmount: 0 });
 
   // Users state
   const [usersList, setUsersList] = useState<
@@ -185,11 +206,14 @@ export const AdminPage: React.FC = () => {
   }>({ accountOrders: [], serviceOrders: [], itemOrders: [] });
 
   // News state
-  const [articles, setArticles] = useState<Array<{ id: number; title: string; summary: string; body: string; thumbnail: string }>>([]);
+  const [articles, setArticles] = useState<Array<{ id: number; title: string; summary: string; body: string; thumbnail: string; views?: number; created_at?: string }>>([]);
   const [newsForm, setNewsForm] = useState({ title: '', summary: '', body: '', thumbnail: '/art/news-security.svg' });
+  const [editingNewsId, setEditingNewsId] = useState<number | null>(null);
 
-  // Settings state
+  // Settings & Product Images state
   const [shopSettings, setShopSettings] = useState<Record<string, string>>({});
+  const [productImgDrafts, setProductImgDrafts] = useState<Record<number, string>>({});
+  const [pendingProductImgFiles, setPendingProductImgFiles] = useState<Record<number, { file: File; previewUrl: string }>>({});
 
   // Affiliate & Rewards state
   const [affData, setAffData] = useState<{
@@ -258,8 +282,15 @@ export const AdminPage: React.FC = () => {
         const q = new URLSearchParams();
         if (depStatusFilter) q.set('status', depStatusFilter);
         if (depMethodFilter) q.set('method', depMethodFilter);
-        const res = await apiFetch<{ deposits: typeof deposits }>(`/api/admin/deposits?${q.toString()}`);
+        if (depSearch.trim()) q.set('q', depSearch.trim());
+        if (depDateFrom) q.set('from', depDateFrom);
+        if (depDateTo) q.set('to', depDateTo);
+        const res = await apiFetch<{
+          deposits: typeof deposits;
+          summary?: { totalCount: number; filteredTotalAmount: number; approvedTotalAmount: number };
+        }>(`/api/admin/deposits?${q.toString()}`);
         setDeposits(res.deposits);
+        if (res.summary) setDepSummary(res.summary);
       } else if (currentTab === 'users') {
         const res = await apiFetch<{ users: typeof usersList }>(`/api/admin/users?q=${encodeURIComponent(userSearch)}`);
         setUsersList(res.users);
@@ -269,8 +300,15 @@ export const AdminPage: React.FC = () => {
         const res = await apiFetch<{ articles: typeof articles }>('/api/store/news');
         setArticles(res.articles);
       } else if (currentTab === 'settings') {
-        const res = await apiFetch<{ settings: Record<string, string> }>('/api/admin/settings');
-        setShopSettings(res.settings);
+        const [setRes, catRes] = await Promise.all([
+          apiFetch<{ settings: Record<string, string> }>('/api/admin/settings'),
+          apiFetch<{ groups: typeof groups; products: typeof products }>('/api/admin/catalog'),
+        ]);
+        setShopSettings(setRes.settings);
+        setProducts(catRes.products);
+        const imgMap: Record<number, string> = {};
+        for (const p of catRes.products) imgMap[p.id] = p.image || '';
+        setProductImgDrafts(imgMap);
       } else if (currentTab === 'affiliate') {
         setAffData(await apiFetch('/api/admin/affiliate-and-rewards'));
       } else if (currentTab === 'logs') {
@@ -550,12 +588,13 @@ export const AdminPage: React.FC = () => {
           {/* 1. OVERVIEW */}
           {tab === 'overview' && overview && (
             <div className="space-y-6">
-              <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
                 {[
-                  { label: 'Doanh thu đơn hàng', val: formatVnd(overview.totalRevenue), color: 'text-emerald-600' },
+                  { label: 'Doanh thu tháng này', val: formatVnd(overview.currentMonthRevenue || 0), color: 'text-emerald-600' },
+                  { label: 'Tiền nạp tháng này', val: formatVnd(overview.currentMonthDeposits || 0), color: 'text-sky-600' },
+                  { label: 'Tổng doanh thu bán', val: formatVnd(overview.totalRevenue), color: 'text-teal-600' },
                   { label: 'Tổng đơn hàng', val: overview.totalOrders, color: 'text-blue-600' },
                   { label: 'Thành viên', val: overview.totalUsers, color: 'text-violet-600' },
-                  { label: 'Nạp chờ duyệt', val: overview.pendingDeposits, color: 'text-amber-600' },
                   { label: 'Acc còn trong kho', val: overview.availableStock, color: 'text-rose-600' },
                 ].map((stat, i) => (
                   <div
@@ -563,9 +602,91 @@ export const AdminPage: React.FC = () => {
                     className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-sm"
                   >
                     <div className="text-xs text-slate-500">{stat.label}</div>
-                    <div className={`text-xl font-extrabold mt-1 ${stat.color}`}>{stat.val}</div>
+                    <div className={`text-lg sm:text-xl font-extrabold mt-1 ${stat.color}`}>{stat.val}</div>
                   </div>
                 ))}
+              </div>
+
+              {/* Thống kê doanh thu theo tháng */}
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-nav font-bold flex items-center gap-2">
+                    <BarChart3 className="w-5 h-5 text-blue-600" />
+                    THỐNG KÊ DOANH THU & NẠP TIỀN THEO THÁNG
+                  </h3>
+                  <div className="flex items-center gap-4 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-600">
+                      <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" /> Doanh thu bán acc
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-blue-600">
+                      <span className="w-2.5 h-2.5 rounded-sm bg-blue-500" /> Tổng nạp đã duyệt
+                    </span>
+                  </div>
+                </div>
+
+                {(() => {
+                  const rows = overview.monthlyStats || [];
+                  const maxVal = Math.max(
+                    1,
+                    ...rows.map((r) => Math.max(r.orderRevenue, r.depositTotal))
+                  );
+                  return (
+                    <div className="space-y-4">
+                      <div className="space-y-2.5">
+                        {rows.map((m) => (
+                          <div key={m.monthKey} className="space-y-1">
+                            <div className="flex justify-between text-xs font-bold">
+                              <span>Tháng {m.monthLabel}</span>
+                              <span className="text-slate-500">
+                                Bán: <strong className="text-emerald-600">{formatVnd(m.orderRevenue)}</strong> ({m.orderCount} đơn) • Nạp:{' '}
+                                <strong className="text-blue-600">{formatVnd(m.depositTotal)}</strong> ({m.depositCount} gd)
+                              </span>
+                            </div>
+                            <div className="space-y-1">
+                              <div className="h-2.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-emerald-500 transition-all"
+                                  style={{ width: `${Math.max(m.orderRevenue > 0 ? 3 : 0, Math.round((m.orderRevenue / maxVal) * 100))}%` }}
+                                />
+                              </div>
+                              <div className="h-2.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-blue-500 transition-all"
+                                  style={{ width: `${Math.max(m.depositTotal > 0 ? 3 : 0, Math.round((m.depositTotal / maxVal) * 100))}%` }}
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="overflow-x-auto pt-2 border-t border-slate-100 dark:border-slate-800">
+                        <table className="w-full text-xs sm:text-sm text-left">
+                          <thead className="bg-slate-50 dark:bg-slate-800 text-xs uppercase text-slate-500">
+                            <tr>
+                              <th className="px-3 py-2.5">Tháng</th>
+                              <th className="px-3 py-2.5">Số đơn bán</th>
+                              <th className="px-3 py-2.5">Doanh thu bán acc</th>
+                              <th className="px-3 py-2.5">Số lượt nạp duyệt</th>
+                              <th className="px-3 py-2.5">Tổng tiền nạp</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                            {rows.map((m) => (
+                              <tr key={`tbl-${m.monthKey}`}>
+                                <td className="px-3 py-2.5 font-bold">Tháng {m.monthLabel}</td>
+                                <td className="px-3 py-2.5">{m.orderCount}</td>
+                                <td className="px-3 py-2.5 font-bold text-emerald-600">{formatVnd(m.orderRevenue)}</td>
+                                <td className="px-3 py-2.5">{m.depositCount}</td>
+                                <td className="px-3 py-2.5 font-bold text-blue-600">{formatVnd(m.depositTotal)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm">
@@ -697,6 +818,31 @@ export const AdminPage: React.FC = () => {
                       <option value="item">Vật phẩm</option>
                       <option value="service">Dịch vụ</option>
                     </select>
+                    <div className="col-span-2 flex gap-2 items-center">
+                      <input
+                        type="text"
+                        placeholder="URL ảnh đại diện mục..."
+                        value={newProd.image}
+                        onChange={(e) => setNewProd({ ...newProd, image: e.target.value })}
+                        className="flex-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                      />
+                      <label className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold flex items-center gap-1 cursor-pointer shrink-0">
+                        <Upload className="w-3.5 h-3.5" /> Chọn ảnh
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif"
+                          className="hidden"
+                          disabled={uploadingImg}
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            if (!f) return;
+                            const url = await uploadImageFile(f);
+                            if (url) setNewProd((prev) => ({ ...prev, image: url }));
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
                   </div>
                   <button
                     type="button"
@@ -733,8 +879,17 @@ export const AdminPage: React.FC = () => {
                     {products.map((p) => (
                       <tr key={p.id}>
                         <td className="px-4 py-3 font-bold">
-                          <div>{p.name}</div>
-                          <div className="text-[11px] text-slate-400">/{p.slug}</div>
+                          <div className="flex items-center gap-2.5">
+                            <img
+                              src={p.image || '/art/demo-acc.jpg'}
+                              alt={p.name}
+                              className="w-12 h-9 object-contain rounded border border-slate-200 dark:border-slate-700 bg-slate-950 shrink-0"
+                            />
+                            <div>
+                              <div>{p.name}</div>
+                              <div className="text-[11px] text-slate-400">/{p.slug}</div>
+                            </div>
+                          </div>
                         </td>
                         <td className="px-4 py-3 text-xs">{p.group_name}</td>
                         <td className="px-4 py-3 text-xs uppercase font-semibold">{p.account_type_default}</td>
@@ -742,7 +897,30 @@ export const AdminPage: React.FC = () => {
                         <td className="px-4 py-3 text-xs">
                           <span className="text-emerald-600 font-bold">{p.available_stock}</span> / {p.sold_stock}
                         </td>
-                        <td className="px-4 py-3 flex gap-2">
+                        <td className="px-4 py-3 flex items-center gap-2">
+                          <label className="px-2.5 py-1 rounded bg-violet-50 text-violet-700 font-bold text-xs cursor-pointer hover:bg-violet-100">
+                            Đổi ảnh
+                            <input
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp,image/gif"
+                              className="hidden"
+                              disabled={uploadingImg}
+                              onChange={async (e) => {
+                                const f = e.target.files?.[0];
+                                if (!f) return;
+                                const url = await uploadImageFile(f);
+                                if (url) {
+                                  await apiFetch(`/api/admin/products/${p.id}/image`, {
+                                    method: 'PATCH',
+                                    body: JSON.stringify({ image: url }),
+                                  });
+                                  pushToast('success', `Đã đổi ảnh mục "${p.name}"!`);
+                                  loadTab('catalog');
+                                }
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
                           <button
                             type="button"
                             onClick={() => {
@@ -1256,52 +1434,119 @@ export const AdminPage: React.FC = () => {
             </div>
           )}
 
-          {/* 4. DEPOSITS */}
+          {/* 4. DEPOSITS (TỔNG LỊCH SỬ NẠP) */}
           {tab === 'deposits' && (
             <div className="space-y-4">
-              <div className="flex flex-wrap gap-2">
-                <select
-                  value={depStatusFilter}
-                  onChange={(e) => {
-                    setDepStatusFilter(e.target.value);
-                    setTimeout(() => loadTab('deposits'), 0);
-                  }}
-                  className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800">
+                  <div className="text-xs text-slate-500">Số giao dịch theo bộ lọc</div>
+                  <div className="text-xl font-extrabold text-slate-800 dark:text-white mt-0.5">
+                    {depSummary.totalCount}
+                  </div>
+                </div>
+                <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800">
+                  <div className="text-xs text-slate-500">Tổng tiền ĐÃ DUYỆT</div>
+                  <div className="text-xl font-extrabold text-emerald-600 mt-0.5">
+                    {formatVnd(depSummary.approvedTotalAmount)}
+                  </div>
+                </div>
+                <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800">
+                  <div className="text-xs text-slate-500">Tổng giá trị bộ lọc</div>
+                  <div className="text-xl font-extrabold text-blue-600 mt-0.5">
+                    {formatVnd(depSummary.filteredTotalAmount)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 flex flex-wrap items-end gap-2.5 text-xs">
+                <div className="flex-1 min-w-[200px]">
+                  <label className="block font-bold mb-1 text-slate-500">Tìm theo User hoặc Mã nội dung</label>
+                  <input
+                    type="text"
+                    value={depSearch}
+                    onChange={(e) => setDepSearch(e.target.value)}
+                    placeholder="Nhập username hoặc mã SM5..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1 text-slate-500">Từ ngày</label>
+                  <input
+                    type="date"
+                    value={depDateFrom}
+                    onChange={(e) => setDepDateFrom(e.target.value)}
+                    className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1 text-slate-500">Đến ngày</label>
+                  <input
+                    type="date"
+                    value={depDateTo}
+                    onChange={(e) => setDepDateTo(e.target.value)}
+                    className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1 text-slate-500">Trạng thái</label>
+                  <select
+                    value={depStatusFilter}
+                    onChange={(e) => setDepStatusFilter(e.target.value)}
+                    className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  >
+                    <option value="">Tất cả</option>
+                    <option value="pending">Chờ duyệt</option>
+                    <option value="approved">Đã duyệt</option>
+                    <option value="rejected">Từ chối</option>
+                    <option value="expired">Hết hạn</option>
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => loadTab('deposits')}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold flex items-center gap-1 cursor-pointer"
                 >
-                  <option value="">Tất cả trạng thái</option>
-                  <option value="pending">Chờ duyệt</option>
-                  <option value="approved">Đã duyệt</option>
-                  <option value="rejected">Từ chối</option>
-                  <option value="expired">Hết hạn</option>
-                </select>
-                <select
-                  value={depMethodFilter}
-                  onChange={(e) => {
-                    setDepMethodFilter(e.target.value);
-                    setTimeout(() => loadTab('deposits'), 0);
+                  <Search className="w-3.5 h-3.5" /> Tìm / Lọc
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setDepSearch('');
+                    setDepDateFrom('');
+                    setDepDateTo('');
+                    setDepStatusFilter('');
+                    setDepMethodFilter('');
+                    const res = await apiFetch<{
+                      deposits: typeof deposits;
+                      summary?: { totalCount: number; filteredTotalAmount: number; approvedTotalAmount: number };
+                    }>('/api/admin/deposits');
+                    setDeposits(res.deposits);
+                    if (res.summary) setDepSummary(res.summary);
                   }}
-                  className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                  className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold cursor-pointer"
                 >
-                  <option value="">Tất cả phương thức</option>
-                  <option value="bank">Ngân hàng (VietQR)</option>
-                </select>
+                  Đặt lại
+                </button>
               </div>
 
               <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
                 <table className="w-full text-xs sm:text-sm text-left">
                   <thead className="bg-slate-50 dark:bg-slate-800 text-xs uppercase text-slate-500">
                     <tr>
+                      <th className="px-4 py-3">ID</th>
                       <th className="px-4 py-3">User</th>
                       <th className="px-4 py-3">Phương thức</th>
                       <th className="px-4 py-3">Số tiền</th>
                       <th className="px-4 py-3">Nội dung CK / Chi tiết</th>
                       <th className="px-4 py-3">Trạng thái</th>
-                      <th className="px-4 py-3">Duyệt</th>
+                      <th className="px-4 py-3">Thời gian</th>
+                      <th className="px-4 py-3">Thao tác</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {deposits.map((d) => (
                       <tr key={d.id}>
+                        <td className="px-4 py-3 font-mono text-xs text-slate-400">#{d.id}</td>
                         <td className="px-4 py-3 font-bold">{d.username}</td>
                         <td className="px-4 py-3">
                           {d.method === 'bank'
@@ -1313,9 +1558,22 @@ export const AdminPage: React.FC = () => {
                         <td className="px-4 py-3 font-bold text-blue-600">{formatVnd(d.amount)}</td>
                         <td className="px-4 py-3 font-mono text-xs">{d.detail_plain}</td>
                         <td className="px-4 py-3">
-                          <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-slate-100 dark:bg-slate-800 uppercase">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-xs font-bold uppercase ${
+                              d.status === 'approved'
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : d.status === 'pending'
+                                ? 'bg-amber-100 text-amber-700'
+                                : d.status === 'rejected'
+                                ? 'bg-red-100 text-red-700'
+                                : 'bg-slate-200 text-slate-600'
+                            }`}
+                          >
                             {d.status}
                           </span>
+                        </td>
+                        <td className="px-4 py-3 text-xs text-slate-500">
+                          {new Date(d.created_at).toLocaleString('vi-VN')}
                         </td>
                         <td className="px-4 py-3">
                           {(d.status === 'pending' || (d.method === 'bank' && d.status === 'expired')) && (
@@ -1357,6 +1615,13 @@ export const AdminPage: React.FC = () => {
                         </td>
                       </tr>
                     ))}
+                    {deposits.length === 0 && (
+                      <tr>
+                        <td colSpan={8} className="px-4 py-8 text-center text-slate-400">
+                          Không tìm thấy giao dịch nạp nào khớp bộ lọc.
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1555,120 +1820,328 @@ export const AdminPage: React.FC = () => {
             </div>
           )}
 
-          {/* 7. NEWS */}
+          {/* 7. NEWS (BÀI BÁO CÓ HÌNH ẢNH) */}
           {tab === 'news' && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 space-y-3">
-                <h3 className="font-nav font-bold">ĐĂNG BÀI TIN TỨC MỚI</h3>
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <div className="lg:col-span-7 bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-nav font-bold">
+                    {editingNewsId ? `CHỈNH SỬA BÀI VIẾT #${editingNewsId}` : 'ĐĂNG BÀI BÁO TIN TỨC MỚI'}
+                  </h3>
+                  {editingNewsId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingNewsId(null);
+                        setNewsForm({ title: '', summary: '', body: '', thumbnail: '/art/news-security.svg' });
+                      }}
+                      className="text-xs text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      + Tạo bài mới
+                    </button>
+                  )}
+                </div>
+
                 <input
                   type="text"
                   placeholder="Tiêu đề bài viết..."
                   value={newsForm.title}
                   onChange={(e) => setNewsForm({ ...newsForm, title: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-semibold"
                 />
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-slate-500">Ảnh bìa bài viết (Thumbnail)</label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      placeholder="URL ảnh bìa..."
+                      value={newsForm.thumbnail}
+                      onChange={(e) => setNewsForm({ ...newsForm, thumbnail: e.target.value })}
+                      className="flex-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                    />
+                    <label className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs flex items-center gap-1 cursor-pointer shrink-0">
+                      <Upload className="w-3.5 h-3.5" /> Tải ảnh bìa
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        className="hidden"
+                        disabled={uploadingImg}
+                        onChange={async (e) => {
+                          const f = e.target.files?.[0];
+                          if (!f) return;
+                          const url = await uploadImageFile(f);
+                          if (url) setNewsForm((prev) => ({ ...prev, thumbnail: url }));
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                  </div>
+                  {newsForm.thumbnail && (
+                    <img
+                      src={newsForm.thumbnail}
+                      alt="Thumbnail"
+                      className="h-24 w-44 object-cover rounded-lg border border-slate-200 dark:border-slate-700"
+                    />
+                  )}
+                </div>
+
                 <input
                   type="text"
-                  placeholder="Tóm tắt ngắn..."
+                  placeholder="Tóm tắt ngắn hiển thị ở đầu bài báo..."
                   value={newsForm.summary}
                   onChange={(e) => setNewsForm({ ...newsForm, summary: e.target.value })}
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
                 />
-                <textarea
-                  rows={4}
-                  placeholder="Nội dung chi tiết..."
-                  value={newsForm.body}
-                  onChange={(e) => setNewsForm({ ...newsForm, body: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
-                />
+
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-slate-500">
+                      Nội dung bài báo (hỗ trợ ## Tiêu đề, &gt; Trích dẫn, ![Chú thích](url))
+                    </label>
+                    <div className="flex flex-wrap gap-1.5 text-[11px]">
+                      <label className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1 cursor-pointer">
+                        <ImageIcon className="w-3.5 h-3.5" /> Chèn ảnh từ máy
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif"
+                          className="hidden"
+                          disabled={uploadingImg}
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            if (!f) return;
+                            const url = await uploadImageFile(f);
+                            if (url) {
+                              setNewsForm((prev) => ({
+                                ...prev,
+                                body: `${prev.body ? prev.body.trimEnd() + '\n\n' : ''}![Ảnh minh họa](${url})\n`,
+                              }));
+                            }
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setNewsForm((prev) => ({
+                            ...prev,
+                            body: `${prev.body ? prev.body.trimEnd() + '\n\n' : ''}## Tiêu đề mục mới\n`,
+                          }))
+                        }
+                        className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 font-bold cursor-pointer"
+                      >
+                        + Tiêu đề
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setNewsForm((prev) => ({
+                            ...prev,
+                            body: `${prev.body ? prev.body.trimEnd() + '\n\n' : ''}> Lưu ý quan trọng...\n`,
+                          }))
+                        }
+                        className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 font-bold cursor-pointer"
+                      >
+                        + Trích dẫn
+                      </button>
+                    </div>
+                  </div>
+                  <textarea
+                    rows={8}
+                    placeholder="Viết nội dung bài báo tại đây..."
+                    value={newsForm.body}
+                    onChange={(e) => setNewsForm({ ...newsForm, body: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono"
+                  />
+                </div>
+
                 <button
                   type="button"
+                  disabled={uploadingImg}
                   onClick={async () => {
-                    await apiFetch('/api/admin/news', { method: 'POST', body: JSON.stringify(newsForm) });
-                    setNewsForm({ ...newsForm, title: '', summary: '', body: '' });
-                    pushToast('success', 'Đã đăng bài viết!');
+                    if (editingNewsId) {
+                      await apiFetch(`/api/admin/news/${editingNewsId}`, {
+                        method: 'PUT',
+                        body: JSON.stringify(newsForm),
+                      });
+                      pushToast('success', 'Đã cập nhật bài viết!');
+                    } else {
+                      await apiFetch('/api/admin/news', { method: 'POST', body: JSON.stringify(newsForm) });
+                      pushToast('success', 'Đã đăng bài viết!');
+                    }
+                    setEditingNewsId(null);
+                    setNewsForm({ title: '', summary: '', body: '', thumbnail: '/art/news-security.svg' });
                     loadTab('news');
                   }}
-                  className="w-full py-2.5 rounded-xl bg-blue-600 text-white font-bold text-xs cursor-pointer"
+                  className="w-full py-2.5 rounded-xl bg-blue-600 text-white font-bold text-xs cursor-pointer disabled:opacity-60"
                 >
-                  ĐĂNG BÀI VIẾT
+                  {uploadingImg ? 'ĐANG TẢI ẢNH...' : editingNewsId ? 'LƯU CẬP NHẬT BÀI VIẾT' : 'ĐĂNG BÀI VIẾT'}
                 </button>
               </div>
 
-              <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 space-y-2">
-                <h3 className="font-nav font-bold">DANH SÁCH BÀI VIẾT</h3>
+              <div className="lg:col-span-5 bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                <h3 className="font-nav font-bold">DANH SÁCH BÀI VIẾT ({articles.length})</h3>
                 {articles.map((a) => (
                   <div
                     key={a.id}
-                    className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 flex items-center justify-between text-xs"
+                    className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 flex items-center justify-between gap-3 text-xs"
                   >
-                    <span className="font-bold line-clamp-1">{a.title}</span>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await apiFetch(`/api/admin/news/${a.id}`, { method: 'DELETE' });
-                        loadTab('news');
-                      }}
-                      className="text-red-500 cursor-pointer"
-                    >
-                      Xóa
-                    </button>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <img
+                        src={a.thumbnail || '/art/news-security.svg'}
+                        alt={a.title}
+                        className="w-12 h-9 object-cover rounded border border-slate-200 dark:border-slate-700 shrink-0"
+                      />
+                      <span className="font-bold line-clamp-2">{a.title}</span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingNewsId(a.id);
+                          setNewsForm({
+                            title: a.title,
+                            summary: a.summary || '',
+                            body: a.body,
+                            thumbnail: a.thumbnail || '/art/news-security.svg',
+                          });
+                        }}
+                        className="px-2 py-1 rounded bg-blue-100 text-blue-700 font-bold cursor-pointer"
+                      >
+                        Sửa
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await apiFetch(`/api/admin/news/${a.id}`, { method: 'DELETE' });
+                          loadTab('news');
+                        }}
+                        className="px-2 py-1 rounded bg-red-100 text-red-600 font-bold cursor-pointer"
+                      >
+                        Xóa
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
             </div>
           )}
 
-          {/* 8. SETTINGS */}
+          {/* 8. SETTINGS & BANNER / MỤC TRANG CHỦ */}
           {tab === 'settings' && (
-            <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 space-y-4">
-              <h3 className="font-nav font-bold text-lg">CÀI ĐẶT NHẬN DIỆN & ZALO TRẢ GÓP</h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                {[
-                  { key: 'shop_name', label: 'Tên Shop' },
-                  { key: 'logo_text', label: 'Chữ Logo' },
-                  { key: 'banner_image', label: 'Ảnh Banner trang chủ (URL)' },
-                  { key: 'log_tier_image_duoi_1tr', label: 'Ảnh/GIF mục ACC LOG DƯỚI 1TR' },
-                  { key: 'log_tier_image_1tr_3tr', label: 'Ảnh/GIF mục ACC LOG 1TR - 3TR' },
-                  { key: 'log_tier_image_3tr_5tr', label: 'Ảnh/GIF mục ACC LOG 3TR - 5TR' },
-                  { key: 'log_tier_image_tren_5tr', label: 'Ảnh/GIF mục ACC LOG TRÊN 5TR' },
-                  { key: 'shop_tagline', label: 'Khẩu hiệu Footer' },
-                  { key: 'zalo_number', label: 'Hotline / Số Zalo hỗ trợ' },
-                  { key: 'zalo_link', label: 'Link Zalo (nút Liên hệ trả góp)' },
-                  { key: 'facebook_link', label: 'Link Facebook' },
-                  { key: 'community_link', label: 'Link Box săn acc đẹp' },
-                  { key: 'change_pass_guide_link', label: 'Link Đổi mật khẩu acc' },
-                  { key: 'support_hours', label: 'Giờ hỗ trợ' },
-                  { key: 'bank_name', label: 'Tên Ngân hàng nhận tiền' },
-                  { key: 'bank_bin', label: 'Mã BIN VietQR (MB Bank: 970422, VIB: 970441)' },
-                  { key: 'bank_account_no', label: 'Số tài khoản Ngân hàng' },
-                  { key: 'bank_account_name', label: 'Tên chủ tài khoản (không dấu)' },
-                  { key: 'bank_webhook_token', label: 'Token Webhook SePay/Casso (API Key)' },
-                  { key: 'min_deposit_vnd', label: 'Nạp tối thiểu (VNĐ)' },
-                  { key: 'marquee_announce', label: 'Chữ chạy Thông Báo' },
-                  { key: 'popup_content', label: 'Nội dung Popup trang chủ' },
-                ].map((field) => {
-                  const isImageField =
-                    field.key === 'banner_image' || field.key.startsWith('log_tier_image_');
-                  const staged =
-                    field.key === 'banner_image'
-                      ? pendingBannerFile
-                      : pendingSettingFiles[field.key];
-                  const previewSrc = staged?.previewUrl || shopSettings[field.key];
+            <div className="space-y-6">
+              {/* Banner & Tất cả ảnh các mục (LOG, REG, Túi mù...) */}
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 space-y-4">
+                <div>
+                  <h3 className="font-nav font-bold text-lg">CHỈNH SỬA ẢNH BANNER & CÁC MỤC TRANG CHỦ</h3>
+                  <p className="text-xs text-slate-400">
+                    Upload ảnh/GIF mới hoặc dán URL trực tiếp cho Banner chính, 4 phân khúc Acc LOG, Acc REG, Túi mù và các danh mục khác.
+                  </p>
+                </div>
 
-                  return (
-                    <div key={field.key} className="space-y-1.5">
-                      <label className="block font-bold">{field.label}</label>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={staged ? staged.file.name : shopSettings[field.key] || ''}
-                          readOnly={Boolean(staged)}
-                          onChange={(e) => setShopSettings({ ...shopSettings, [field.key]: e.target.value })}
-                          className="flex-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                        />
-                        {isImageField && (
-                          <>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                  {[
+                    { key: 'banner_image', label: 'Ảnh Banner chính trang chủ' },
+                    { key: 'log_tier_image_duoi_1tr', label: 'Ảnh/GIF mục ACC LOG DƯỚI 1TR' },
+                    { key: 'log_tier_image_1tr_3tr', label: 'Ảnh/GIF mục ACC LOG 1TR - 3TR' },
+                    { key: 'log_tier_image_3tr_5tr', label: 'Ảnh/GIF mục ACC LOG 3TR - 5TR' },
+                    { key: 'log_tier_image_tren_5tr', label: 'Ảnh/GIF mục ACC LOG TRÊN 5TR' },
+                  ].map((field) => {
+                    const staged =
+                      field.key === 'banner_image' ? pendingBannerFile : pendingSettingFiles[field.key];
+                    const previewSrc = staged?.previewUrl || shopSettings[field.key];
+                    return (
+                      <div key={field.key} className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+                        <label className="block font-bold">{field.label}</label>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={staged ? staged.file.name : shopSettings[field.key] || ''}
+                            readOnly={Boolean(staged)}
+                            onChange={(e) => setShopSettings({ ...shopSettings, [field.key]: e.target.value })}
+                            className="flex-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                          <label className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold flex items-center gap-1 cursor-pointer shrink-0">
+                            <Upload className="w-3.5 h-3.5" /> Chọn ảnh
+                            <input
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp,image/gif"
+                              className="hidden"
+                              disabled={uploadingImg}
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                if (!file) return;
+                                const previewUrl = URL.createObjectURL(file);
+                                if (field.key === 'banner_image') {
+                                  if (pendingBannerFile) URL.revokeObjectURL(pendingBannerFile.previewUrl);
+                                  setPendingBannerFile({
+                                    file,
+                                    previewUrl,
+                                    previousUrl: shopSettings.banner_image || '',
+                                  });
+                                } else {
+                                  setPendingSettingFiles((prev) => {
+                                    if (prev[field.key]) URL.revokeObjectURL(prev[field.key].previewUrl);
+                                    return { ...prev, [field.key]: { file, previewUrl } };
+                                  });
+                                }
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                          {staged && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                URL.revokeObjectURL(staged.previewUrl);
+                                if (field.key === 'banner_image') {
+                                  setPendingBannerFile(null);
+                                } else {
+                                  setPendingSettingFiles((prev) => {
+                                    const next = { ...prev };
+                                    delete next[field.key];
+                                    return next;
+                                  });
+                                }
+                              }}
+                              className="px-2.5 py-2 rounded-xl bg-red-100 text-red-700 font-bold cursor-pointer shrink-0"
+                            >
+                              Xóa
+                            </button>
+                          )}
+                        </div>
+                        {previewSrc && (
+                          <img
+                            src={previewSrc}
+                            alt={field.label}
+                            className="h-24 w-44 object-contain rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-950"
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {/* Product Category Cards: REG, Túi Mù, Dịch vụ... */}
+                  {products
+                    .filter((p) => p.slug !== 'acc-lien-quan-log')
+                    .map((p) => {
+                      const staged = pendingProductImgFiles[p.id];
+                      const currentUrl = productImgDrafts[p.id] ?? p.image;
+                      const previewSrc = staged?.previewUrl || currentUrl;
+                      return (
+                        <div key={`prod-img-${p.id}`} className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+                          <label className="block font-bold">
+                            Ảnh mục: <span className="text-blue-600 dark:text-blue-400">{p.name}</span>
+                          </label>
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              value={staged ? staged.file.name : currentUrl}
+                              readOnly={Boolean(staged)}
+                              onChange={(e) => setProductImgDrafts({ ...productImgDrafts, [p.id]: e.target.value })}
+                              className="flex-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                            />
                             <label className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold flex items-center gap-1 cursor-pointer shrink-0">
                               <Upload className="w-3.5 h-3.5" /> Chọn ảnh
                               <input
@@ -1680,19 +2153,10 @@ export const AdminPage: React.FC = () => {
                                   const file = e.target.files?.[0];
                                   if (!file) return;
                                   const previewUrl = URL.createObjectURL(file);
-                                  if (field.key === 'banner_image') {
-                                    if (pendingBannerFile) URL.revokeObjectURL(pendingBannerFile.previewUrl);
-                                    setPendingBannerFile({
-                                      file,
-                                      previewUrl,
-                                      previousUrl: shopSettings.banner_image || '',
-                                    });
-                                  } else {
-                                    setPendingSettingFiles((prev) => {
-                                      if (prev[field.key]) URL.revokeObjectURL(prev[field.key].previewUrl);
-                                      return { ...prev, [field.key]: { file, previewUrl } };
-                                    });
-                                  }
+                                  setPendingProductImgFiles((prev) => {
+                                    if (prev[p.id]) URL.revokeObjectURL(prev[p.id].previewUrl);
+                                    return { ...prev, [p.id]: { file, previewUrl } };
+                                  });
                                   e.target.value = '';
                                 }}
                               />
@@ -1702,66 +2166,118 @@ export const AdminPage: React.FC = () => {
                                 type="button"
                                 onClick={() => {
                                   URL.revokeObjectURL(staged.previewUrl);
-                                  if (field.key === 'banner_image') {
-                                    setPendingBannerFile(null);
-                                  } else {
-                                    setPendingSettingFiles((prev) => {
-                                      const next = { ...prev };
-                                      delete next[field.key];
-                                      return next;
-                                    });
-                                  }
+                                  setPendingProductImgFiles((prev) => {
+                                    const next = { ...prev };
+                                    delete next[p.id];
+                                    return next;
+                                  });
                                 }}
                                 className="px-2.5 py-2 rounded-xl bg-red-100 text-red-700 font-bold cursor-pointer shrink-0"
                               >
                                 Xóa
                               </button>
                             )}
-                          </>
-                        )}
-                      </div>
-                      {isImageField && previewSrc && (
-                        <img
-                          src={previewSrc}
-                          alt={field.label}
-                          className="h-16 w-28 object-cover rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-950"
-                        />
-                      )}
-                    </div>
-                  );
-                })}
+                          </div>
+                          {previewSrc && (
+                            <img
+                              src={previewSrc}
+                              alt={p.name}
+                              className="h-24 w-44 object-contain rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-950"
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
+                </div>
               </div>
-              <button
-                type="button"
-                disabled={uploadingImg}
-                onClick={async () => {
-                  const updatedSettings = { ...shopSettings };
-                  if (pendingBannerFile) {
-                    const uploadedUrl = await uploadImageFile(pendingBannerFile.file);
-                    if (!uploadedUrl) return;
-                    updatedSettings.banner_image = uploadedUrl;
-                    URL.revokeObjectURL(pendingBannerFile.previewUrl);
-                    setPendingBannerFile(null);
-                  }
-                  for (const [k, entry] of Object.entries(pendingSettingFiles)) {
-                    const uploadedUrl = await uploadImageFile(entry.file);
-                    if (!uploadedUrl) return;
-                    updatedSettings[k] = uploadedUrl;
-                    URL.revokeObjectURL(entry.previewUrl);
-                  }
-                  setPendingSettingFiles({});
-                  setShopSettings(updatedSettings);
-                  await apiFetch('/api/admin/settings', {
-                    method: 'PUT',
-                    body: JSON.stringify({ settings: updatedSettings }),
-                  });
-                  await refreshSettings();
-                  pushToast('success', 'Đã lưu cấu hình shop!');
-                }}
-                className="px-6 py-2.5 rounded-xl bg-blue-600 text-white font-bold text-sm cursor-pointer disabled:opacity-60"
-              >
-                {uploadingImg ? 'ĐANG ĐẨY ẢNH...' : 'LƯU CÀI ĐẶT'}
-              </button>
+
+              {/* Thông tin nhận diện, Zalo & Ngân hàng */}
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 space-y-4">
+                <h3 className="font-nav font-bold text-lg">CÀI ĐẶT NHẬN DIỆN, ZALO & NGÂN HÀNG</h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                  {[
+                    { key: 'shop_name', label: 'Tên Shop' },
+                    { key: 'logo_text', label: 'Chữ Logo' },
+                    { key: 'shop_tagline', label: 'Khẩu hiệu Footer' },
+                    { key: 'zalo_number', label: 'Hotline / Số Zalo hỗ trợ' },
+                    { key: 'zalo_link', label: 'Link Zalo (nút Liên hệ trả góp)' },
+                    { key: 'facebook_link', label: 'Link Facebook' },
+                    { key: 'community_link', label: 'Link Box săn acc đẹp' },
+                    { key: 'change_pass_guide_link', label: 'Link Đổi mật khẩu acc' },
+                    { key: 'support_hours', label: 'Giờ hỗ trợ' },
+                    { key: 'bank_name', label: 'Tên Ngân hàng nhận tiền' },
+                    { key: 'bank_bin', label: 'Mã BIN VietQR (MB Bank: 970422, VIB: 970441)' },
+                    { key: 'bank_account_no', label: 'Số tài khoản Ngân hàng' },
+                    { key: 'bank_account_name', label: 'Tên chủ tài khoản (không dấu)' },
+                    { key: 'bank_webhook_token', label: 'Token Webhook SePay/Casso (API Key)' },
+                    { key: 'min_deposit_vnd', label: 'Nạp tối thiểu (VNĐ)' },
+                    { key: 'marquee_announce', label: 'Chữ chạy Thông Báo' },
+                    { key: 'popup_content', label: 'Nội dung Popup trang chủ' },
+                  ].map((field) => (
+                    <div key={field.key} className="space-y-1.5">
+                      <label className="block font-bold">{field.label}</label>
+                      <input
+                        type="text"
+                        value={shopSettings[field.key] || ''}
+                        onChange={(e) => setShopSettings({ ...shopSettings, [field.key]: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                      />
+                    </div>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  disabled={uploadingImg}
+                  onClick={async () => {
+                    const updatedSettings = { ...shopSettings };
+                    if (pendingBannerFile) {
+                      const uploadedUrl = await uploadImageFile(pendingBannerFile.file);
+                      if (!uploadedUrl) return;
+                      updatedSettings.banner_image = uploadedUrl;
+                      URL.revokeObjectURL(pendingBannerFile.previewUrl);
+                      setPendingBannerFile(null);
+                    }
+                    for (const [k, entry] of Object.entries(pendingSettingFiles)) {
+                      const uploadedUrl = await uploadImageFile(entry.file);
+                      if (!uploadedUrl) return;
+                      updatedSettings[k] = uploadedUrl;
+                      URL.revokeObjectURL(entry.previewUrl);
+                    }
+                    setPendingSettingFiles({});
+                    setShopSettings(updatedSettings);
+                    await apiFetch('/api/admin/settings', {
+                      method: 'PUT',
+                      body: JSON.stringify({ settings: updatedSettings }),
+                    });
+
+                    // Save any updated product category images (REG, Túi Mù, etc.)
+                    for (const p of products) {
+                      if (p.slug === 'acc-lien-quan-log') continue;
+                      const stagedProd = pendingProductImgFiles[p.id];
+                      let nextUrl = (productImgDrafts[p.id] ?? p.image).trim();
+                      if (stagedProd) {
+                        const uploadedUrl = await uploadImageFile(stagedProd.file);
+                        if (!uploadedUrl) return;
+                        nextUrl = uploadedUrl;
+                        URL.revokeObjectURL(stagedProd.previewUrl);
+                      }
+                      if (nextUrl && nextUrl !== p.image) {
+                        await apiFetch(`/api/admin/products/${p.id}/image`, {
+                          method: 'PATCH',
+                          body: JSON.stringify({ image: nextUrl }),
+                        });
+                      }
+                    }
+                    setPendingProductImgFiles({});
+                    await loadTab('settings');
+                    await refreshSettings();
+                    pushToast('success', 'Đã lưu toàn bộ ảnh banner, danh mục và cấu hình shop!');
+                  }}
+                  className="px-6 py-2.5 rounded-xl bg-blue-600 text-white font-bold text-sm cursor-pointer disabled:opacity-60"
+                >
+                  {uploadingImg ? 'ĐANG ĐẨY ẢNH...' : 'LƯU TẤT CẢ CÀI ĐẶT'}
+                </button>
+              </div>
             </div>
           )}
 

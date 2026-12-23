@@ -378,6 +378,28 @@ const LOG_PRICE_TIERS = [
   },
 ];
 
+const PINNED_TOP_DEPOSITS = [
+  { username: 'hoangminh99', total: 2450000 },
+  { username: 'quangkhai02', total: 1380000 },
+];
+
+const SYNTHETIC_RECENT_PURCHASES = [
+  { minutesAgo: 32, orderCode: '#8942105', username: 'minhkhang08', productName: 'Acc reg skin bậc SSS', price: 149000 },
+  { minutesAgo: 47, orderCode: '#8941982', username: 'tuananhpro', productName: 'ACC LIÊN QUÂN LOG 1TR ĐẾN 3TR', price: 1850000 },
+  { minutesAgo: 68, orderCode: '#8941731', username: 'baolong2k4', productName: 'TÚI MÙ TRẮNG CƠ BẢN', price: 69000 },
+  { minutesAgo: 95, orderCode: '#8941504', username: 'ducmanh99', productName: 'Acc reg skin bậc SS', price: 49000 },
+  { minutesAgo: 128, orderCode: '#8941219', username: 'huyhoang77', productName: 'TÚI MÙ SKIN SSS HOÀNG KIM', price: 150000 },
+  { minutesAgo: 165, orderCode: '#8940988', username: 'quocdat_lq', productName: 'ACC LIÊN QUÂN LOG DƯỚI 1TR', price: 650000 },
+  { minutesAgo: 210, orderCode: '#8940612', username: 'vanhung2005', productName: 'Acc reg skin bậc SSS', price: 120000 },
+  { minutesAgo: 255, orderCode: '#8940301', username: 'khanhduy12', productName: 'ACC LIÊN QUÂN LOG 3TR ĐẾN 5TR', price: 3600000 },
+  { minutesAgo: 310, orderCode: '#8939945', username: 'ngocson_vip', productName: 'TÚI MÙ TRẮNG CƠ BẢN', price: 59000 },
+  { minutesAgo: 365, orderCode: '#8939512', username: 'thanhdat88', productName: 'ACC LIÊN QUÂN LOG 1TR ĐẾN 3TR', price: 2400000 },
+  { minutesAgo: 425, orderCode: '#8939108', username: 'hoangnam03', productName: 'Acc reg skin bậc SS', price: 59000 },
+  { minutesAgo: 485, orderCode: '#8938774', username: 'trongphuc9x', productName: 'TÚI MÙ SKIN SSS HOÀNG KIM', price: 199000 },
+  { minutesAgo: 540, orderCode: '#8938420', username: 'anhkhoa2026', productName: 'ACC LIÊN QUÂN LOG DƯỚI 1TR', price: 790000 },
+  { minutesAgo: 585, orderCode: '#8938119', username: 'phihung_gaming', productName: 'ACC LIÊN QUÂN LOG TRÊN 5TR', price: 5800000 },
+];
+
 app.get('/api/store/home', async (_req: Request, res: Response) => {
   const settings = await getAllSettings();
 
@@ -387,16 +409,30 @@ app.get('/api/store/home', async (_req: Request, res: Response) => {
      JOIN users u ON u.id = d.user_id
      WHERE d.status = 'approved'
        AND DATE_TRUNC('month', d.created_at) = DATE_TRUNC('month', NOW())
-     GROUP BY d.user_id, u.username
-     ORDER BY total DESC
-     LIMIT 5`
+     GROUP BY d.user_id, u.username`
   );
 
-  const topDeposits = topDepositsRaw.map((row, idx) => ({
-    rank: idx + 1,
-    username: maskUsername(row.username),
-    total: Number(row.total),
-  }));
+  const mergedTopMap = new Map<string, { username: string; total: number }>();
+  for (const pin of PINNED_TOP_DEPOSITS) {
+    mergedTopMap.set(pin.username.toLowerCase(), { username: pin.username, total: pin.total });
+  }
+  for (const row of topDepositsRaw) {
+    const key = row.username.toLowerCase();
+    const prev = mergedTopMap.get(key);
+    mergedTopMap.set(key, {
+      username: row.username,
+      total: (prev ? prev.total : 0) + Number(row.total),
+    });
+  }
+
+  const topDeposits = Array.from(mergedTopMap.values())
+    .sort((a, b) => b.total - a.total)
+    .slice(0, 5)
+    .map((row, idx) => ({
+      rank: idx + 1,
+      username: maskUsername(row.username),
+      total: row.total,
+    }));
 
   const { rows: recentRaw } = await db.query<{
     order_code: string;
@@ -413,13 +449,26 @@ app.get('/api/store/home', async (_req: Request, res: Response) => {
      LIMIT 12`
   );
 
-  const recentPurchases = recentRaw.map((r) => ({
+  const realPurchases = recentRaw.map((r) => ({
     orderCode: r.order_code,
     price: r.price,
-    createdAt: r.created_at,
+    createdAt: new Date(r.created_at).toISOString(),
     username: maskUsername(r.username),
     productName: r.product_name,
   }));
+
+  const nowMs = Date.now();
+  const syntheticPurchases = SYNTHETIC_RECENT_PURCHASES.map((s) => ({
+    orderCode: s.orderCode,
+    price: s.price,
+    createdAt: new Date(nowMs - s.minutesAgo * 60 * 1000).toISOString(),
+    username: maskUsername(s.username),
+    productName: s.productName,
+  }));
+
+  const recentPurchases = [...realPurchases, ...syntheticPurchases]
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    .slice(0, 16);
 
   const { rows: groupsRaw } = await db.query<{
     id: number;
@@ -1184,6 +1233,9 @@ app.get('/api/admin/overview', requireAdmin, async (_req: Request, res: Response
   const revRow = await db.queryOne<{ s: string | number }>(
     `SELECT COALESCE(SUM(price), 0) AS s FROM orders WHERE status = 'completed'`
   );
+  const depRevRow = await db.queryOne<{ s: string | number }>(
+    `SELECT COALESCE(SUM(amount), 0) AS s FROM deposits WHERE status = 'approved'`
+  );
   const ordRow = await db.queryOne<{ c: string | number }>(`SELECT COUNT(*) AS c FROM orders`);
   const usrRow = await db.queryOne<{ c: string | number }>(`SELECT COUNT(*) AS c FROM users`);
   const depRow = await db.queryOne<{ c: string | number }>(
@@ -1192,10 +1244,97 @@ app.get('/api/admin/overview', requireAdmin, async (_req: Request, res: Response
   const stkRow = await db.queryOne<{ c: string | number }>(
     `SELECT COUNT(*) AS c FROM stock_items WHERE status = 'available'`
   );
+
+  const { rows: orderMonthly } = await db.query<{
+    month_key: string;
+    month_label: string;
+    revenue: string | number;
+    orders_count: string | number;
+  }>(
+    `SELECT
+       TO_CHAR(DATE_TRUNC('month', created_at), 'YYYY-MM') AS month_key,
+       TO_CHAR(DATE_TRUNC('month', created_at), 'MM/YYYY') AS month_label,
+       COALESCE(SUM(price), 0) AS revenue,
+       COUNT(*) AS orders_count
+     FROM orders
+     WHERE status = 'completed'
+     GROUP BY DATE_TRUNC('month', created_at)
+     ORDER BY DATE_TRUNC('month', created_at) DESC
+     LIMIT 12`
+  );
+
+  const { rows: depositMonthly } = await db.query<{
+    month_key: string;
+    month_label: string;
+    deposit_total: string | number;
+    deposit_count: string | number;
+  }>(
+    `SELECT
+       TO_CHAR(DATE_TRUNC('month', created_at), 'YYYY-MM') AS month_key,
+       TO_CHAR(DATE_TRUNC('month', created_at), 'MM/YYYY') AS month_label,
+       COALESCE(SUM(amount), 0) AS deposit_total,
+       COUNT(*) AS deposit_count
+     FROM deposits
+     WHERE status = 'approved'
+     GROUP BY DATE_TRUNC('month', created_at)
+     ORDER BY DATE_TRUNC('month', created_at) DESC
+     LIMIT 12`
+  );
+
+  const monthlyMap = new Map<
+    string,
+    { monthKey: string; monthLabel: string; orderRevenue: number; orderCount: number; depositTotal: number; depositCount: number }
+  >();
+  // Ensure current month always appears even if 0
+  const now = new Date();
+  const curKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const curLabel = `${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
+  monthlyMap.set(curKey, {
+    monthKey: curKey,
+    monthLabel: curLabel,
+    orderRevenue: 0,
+    orderCount: 0,
+    depositTotal: 0,
+    depositCount: 0,
+  });
+
+  for (const r of orderMonthly) {
+    const entry = monthlyMap.get(r.month_key) || {
+      monthKey: r.month_key,
+      monthLabel: r.month_label,
+      orderRevenue: 0,
+      orderCount: 0,
+      depositTotal: 0,
+      depositCount: 0,
+    };
+    entry.orderRevenue = Number(r.revenue || 0);
+    entry.orderCount = Number(r.orders_count || 0);
+    monthlyMap.set(r.month_key, entry);
+  }
+  for (const r of depositMonthly) {
+    const entry = monthlyMap.get(r.month_key) || {
+      monthKey: r.month_key,
+      monthLabel: r.month_label,
+      orderRevenue: 0,
+      orderCount: 0,
+      depositTotal: 0,
+      depositCount: 0,
+    };
+    entry.depositTotal = Number(r.deposit_total || 0);
+    entry.depositCount = Number(r.deposit_count || 0);
+    monthlyMap.set(r.month_key, entry);
+  }
+
+  const monthlyStats = Array.from(monthlyMap.values()).sort((a, b) => b.monthKey.localeCompare(a.monthKey));
+  const currentMonth = monthlyMap.get(curKey)!;
   const { rows: recentLogs } = await db.query(`SELECT * FROM admin_logs ORDER BY id DESC LIMIT 10`);
 
   res.json({
     totalRevenue: Number(revRow?.s || 0),
+    totalApprovedDeposits: Number(depRevRow?.s || 0),
+    currentMonthRevenue: currentMonth.orderRevenue,
+    currentMonthDeposits: currentMonth.depositTotal,
+    monthlyStats,
     totalOrders: Number(ordRow?.c || 0),
     totalUsers: Number(usrRow?.c || 0),
     pendingDeposits: Number(depRow?.c || 0),
@@ -1329,6 +1468,18 @@ app.put('/api/admin/products/:id', requireAdmin, async (req: Request, res: Respo
     ]
   );
   await logAdmin(req.user!, 'UPDATE_PRODUCT', String(req.params.id), `Sửa sản phẩm "${name}"`);
+  res.json({ ok: true });
+});
+
+app.patch('/api/admin/products/:id/image', requireAdmin, async (req: Request, res: Response) => {
+  const image = String(req.body?.image || '').trim();
+  if (!image) return res.status(400).json({ error: 'Đường dẫn ảnh không được để trống.' });
+  const updated = await db.queryOne<{ id: number; name: string }>(
+    `UPDATE products SET image = $1 WHERE id = $2 RETURNING id, name`,
+    [image, Number(req.params.id)]
+  );
+  if (!updated) return res.status(404).json({ error: 'Không tìm thấy sản phẩm.' });
+  await logAdmin(req.user!, 'UPDATE_PRODUCT_IMAGE', String(updated.id), `Cập nhật ảnh mục "${updated.name}"`);
   res.json({ ok: true });
 });
 
@@ -1486,11 +1637,15 @@ app.delete('/api/admin/stock/:id', requireAdmin, async (req: Request, res: Respo
   res.json({ ok: true });
 });
 
-// Deposits Management
+// Deposits Management & Searchable History
 app.get('/api/admin/deposits', requireAdmin, async (req: Request, res: Response) => {
   await expireStaleBankDeposits();
-  const status = req.query.status as string | undefined;
-  const method = req.query.method as string | undefined;
+  const status = String(req.query.status || '').trim();
+  const method = String(req.query.method || '').trim();
+  const q = String(req.query.q || '').trim();
+  const fromDate = String(req.query.from || '').trim();
+  const toDate = String(req.query.to || '').trim();
+
   const clauses: string[] = [];
   const params: Array<string | number> = [];
   if (status) {
@@ -1501,11 +1656,30 @@ app.get('/api/admin/deposits', requireAdmin, async (req: Request, res: Response)
     params.push(method);
     clauses.push(`d.method = $${params.length}`);
   }
+  if (q) {
+    params.push(`%${q}%`);
+    const p = `$${params.length}`;
+    clauses.push(`(u.username ILIKE ${p} OR d.transfer_code ILIKE ${p} OR d.detail_masked ILIKE ${p})`);
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(fromDate)) {
+    params.push(fromDate);
+    clauses.push(`(d.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= $${params.length}::date`);
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(toDate)) {
+    params.push(toDate);
+    clauses.push(`(d.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= $${params.length}::date`);
+  }
+
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   const { rows } = await db.query<Record<string, unknown>>(
     `SELECT d.*, u.username FROM deposits d JOIN users u ON u.id = d.user_id ${where} ORDER BY d.id DESC`,
     params
   );
+
+  const filteredTotalAmount = rows.reduce((sum, r) => sum + Number(r.amount || 0), 0);
+  const approvedTotalAmount = rows
+    .filter((r) => r.status === 'approved')
+    .reduce((sum, r) => sum + Number(r.amount || 0), 0);
 
   res.json({
     deposits: rows.map((r) => ({
@@ -1513,6 +1687,11 @@ app.get('/api/admin/deposits', requireAdmin, async (req: Request, res: Response)
       detail_plain: decryptSensitive(String(r.detail_enc)),
       detail_enc: undefined,
     })),
+    summary: {
+      totalCount: rows.length,
+      filteredTotalAmount,
+      approvedTotalAmount,
+    },
   });
 });
 
