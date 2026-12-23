@@ -1002,7 +1002,11 @@ async function handleBankWebhook(req: Request, res: Response) {
   }
   const authHeader = String(req.headers.authorization || '');
   const tokenHeader = String(req.headers['x-webhook-token'] || req.headers['secure-token'] || '');
-  const provided = tokenHeader || authHeader.replace(/^Apikey\s+/i, '').replace(/^Bearer\s+/i, '').trim();
+  const tokenQuery = String(req.query.token || '');
+  const provided =
+    tokenHeader ||
+    authHeader.replace(/^Apikey\s+/i, '').replace(/^Bearer\s+/i, '').trim() ||
+    tokenQuery.trim();
   const expectedBuf = Buffer.from(expectedToken, 'utf8');
   const providedBuf = Buffer.from(provided, 'utf8');
   if (!provided || providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
@@ -1563,7 +1567,8 @@ app.post('/api/admin/deposits/:id/decision', requireAdmin, async (req: Request, 
         [Number(req.params.id)]
       );
       if (!dep) return { status: 404, body: { error: 'Không tìm thấy yêu cầu nạp.' } };
-      if (dep.status !== 'pending') return { status: 400, body: { error: 'Yêu cầu nạp này đã được xử lý trước đó.' } };
+      const canProcess = dep.status === 'pending' || (dep.method === 'bank' && dep.status === 'expired' && decision === 'approved');
+      if (!canProcess) return { status: 400, body: { error: 'Yêu cầu nạp này đã được xử lý trước đó.' } };
 
       await tx.query(
         `UPDATE deposits SET status = $1, admin_note = $2, updated_at = NOW() WHERE id = $3`,

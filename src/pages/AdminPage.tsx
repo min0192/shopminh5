@@ -1319,10 +1319,11 @@ export const AdminPage: React.FC = () => {
                           </span>
                         </td>
                         <td className="px-4 py-3">
-                          {d.status === 'pending' && (
+                          {(d.status === 'pending' || (d.method === 'bank' && d.status === 'expired')) && (
                             <div className="flex gap-1.5">
                               <button
                                 type="button"
+                                title="Duyệt nạp và cộng số dư"
                                 onClick={async () => {
                                   await apiFetch(`/api/admin/deposits/${d.id}/decision`, {
                                     method: 'POST',
@@ -1335,20 +1336,23 @@ export const AdminPage: React.FC = () => {
                               >
                                 <Check className="w-3.5 h-3.5" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await apiFetch(`/api/admin/deposits/${d.id}/decision`, {
-                                    method: 'POST',
-                                    body: JSON.stringify({ decision: 'rejected', adminNote: 'Thẻ sai hoặc không hợp lệ' }),
-                                  });
-                                  pushToast('info', 'Đã từ chối yêu cầu nạp.');
-                                  loadTab('deposits');
-                                }}
-                                className="p-1.5 rounded-lg bg-red-600 text-white cursor-pointer"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
+                              {d.status === 'pending' && (
+                                <button
+                                  type="button"
+                                  title="Từ chối"
+                                  onClick={async () => {
+                                    await apiFetch(`/api/admin/deposits/${d.id}/decision`, {
+                                      method: 'POST',
+                                      body: JSON.stringify({ decision: 'rejected', adminNote: 'Giao dịch không hợp lệ' }),
+                                    });
+                                    pushToast('info', 'Đã từ chối yêu cầu nạp.');
+                                    loadTab('deposits');
+                                  }}
+                                  className="p-1.5 rounded-lg bg-red-600 text-white cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                             </div>
                           )}
                         </td>
