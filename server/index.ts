@@ -1285,18 +1285,23 @@ app.get('/api/admin/overview', requireAdmin, async (_req: Request, res: Response
     string,
     { monthKey: string; monthLabel: string; orderRevenue: number; orderCount: number; depositTotal: number; depositCount: number }
   >();
-  // Ensure current month always appears even if 0
+  // Ensure the last 6 consecutive months always appear for month-over-month chart comparison
   const now = new Date();
-  const curKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  const curLabel = `${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
-  monthlyMap.set(curKey, {
-    monthKey: curKey,
-    monthLabel: curLabel,
-    orderRevenue: 0,
-    orderCount: 0,
-    depositTotal: 0,
-    depositCount: 0,
-  });
+  let curKey = '';
+  for (let i = 5; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const label = `${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+    if (i === 0) curKey = k;
+    monthlyMap.set(k, {
+      monthKey: k,
+      monthLabel: label,
+      orderRevenue: 0,
+      orderCount: 0,
+      depositTotal: 0,
+      depositCount: 0,
+    });
+  }
 
   for (const r of orderMonthly) {
     const entry = monthlyMap.get(r.month_key) || {

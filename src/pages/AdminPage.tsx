@@ -626,38 +626,119 @@ export const AdminPage: React.FC = () => {
 
                 {(() => {
                   const rows = overview.monthlyStats || [];
-                  const maxVal = Math.max(
-                    1,
-                    ...rows.map((r) => Math.max(r.orderRevenue, r.depositTotal))
+                  const chartRows = [...rows]
+                    .sort((a, b) => a.monthKey.localeCompare(b.monthKey))
+                    .slice(-6);
+                  const rawMax = Math.max(
+                    0,
+                    ...chartRows.map((r) => Math.max(r.orderRevenue, r.depositTotal))
                   );
+                  const maxVal = rawMax > 0 ? rawMax : 100000;
+                  const formatShort = (v: number) => {
+                    if (v <= 0) return '0';
+                    if (v >= 1_000_000) return `${Number((v / 1_000_000).toFixed(1))}tr`;
+                    if (v >= 1_000) return `${Math.round(v / 1_000)}k`;
+                    return `${v}đ`;
+                  };
+                  const yTicks = [1, 0.75, 0.5, 0.25, 0];
+
                   return (
-                    <div className="space-y-4">
-                      <div className="space-y-2.5">
-                        {rows.map((m) => (
-                          <div key={m.monthKey} className="space-y-1">
-                            <div className="flex justify-between text-xs font-bold">
-                              <span>Tháng {m.monthLabel}</span>
-                              <span className="text-slate-500">
-                                Bán: <strong className="text-emerald-600">{formatVnd(m.orderRevenue)}</strong> ({m.orderCount} đơn) • Nạp:{' '}
-                                <strong className="text-blue-600">{formatVnd(m.depositTotal)}</strong> ({m.depositCount} gd)
-                              </span>
+                    <div className="space-y-6">
+                      {/* Biểu đồ cột đứng so sánh các tháng */}
+                      <div className="pt-2">
+                        <div className="flex">
+                          {/* Trục Y */}
+                          <div className="w-12 sm:w-14 pr-2 h-56 flex flex-col justify-between text-right text-[10px] font-semibold text-slate-400 select-none">
+                            {yTicks.map((ratio) => (
+                              <span key={ratio}>{formatShort(Math.round(maxVal * ratio))}</span>
+                            ))}
+                          </div>
+
+                          {/* Vùng cột & lưới ngang */}
+                          <div className="flex-1 relative h-56 border-l border-b border-slate-200 dark:border-slate-700">
+                            {/* Đường kẻ ngang */}
+                            <div className="absolute inset-0 flex flex-col justify-between pointer-events-none">
+                              {yTicks.map((ratio) => (
+                                <div
+                                  key={`grid-${ratio}`}
+                                  className="w-full border-t border-dashed border-slate-200/80 dark:border-slate-800"
+                                />
+                              ))}
                             </div>
-                            <div className="space-y-1">
-                              <div className="h-2.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                                <div
-                                  className="h-full rounded-full bg-emerald-500 transition-all"
-                                  style={{ width: `${Math.max(m.orderRevenue > 0 ? 3 : 0, Math.round((m.orderRevenue / maxVal) * 100))}%` }}
-                                />
-                              </div>
-                              <div className="h-2.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                                <div
-                                  className="h-full rounded-full bg-blue-500 transition-all"
-                                  style={{ width: `${Math.max(m.depositTotal > 0 ? 3 : 0, Math.round((m.depositTotal / maxVal) * 100))}%` }}
-                                />
-                              </div>
+
+                            {/* Các nhóm cột theo tháng */}
+                            <div className="relative z-10 h-full grid grid-cols-6 gap-2 sm:gap-4 px-2 sm:px-4 items-end">
+                              {chartRows.map((m) => {
+                                const revPct =
+                                  m.orderRevenue > 0
+                                    ? Math.max(4, Math.round((m.orderRevenue / maxVal) * 100))
+                                    : 0;
+                                const depPct =
+                                  m.depositTotal > 0
+                                    ? Math.max(4, Math.round((m.depositTotal / maxVal) * 100))
+                                    : 0;
+
+                                return (
+                                  <div
+                                    key={`col-${m.monthKey}`}
+                                    className="group relative h-full flex items-end justify-center gap-1 sm:gap-2 pb-[1px]"
+                                  >
+                                    {/* Tooltip khi rê chuột */}
+                                    <div className="hidden group-hover:block absolute -top-2 left-1/2 -translate-x-1/2 -translate-y-full z-20 whitespace-nowrap rounded-xl bg-slate-900 text-white px-3 py-2 text-[11px] shadow-xl border border-slate-700 pointer-events-none">
+                                      <div className="font-extrabold text-amber-300 mb-0.5">
+                                        Tháng {m.monthLabel}
+                                      </div>
+                                      <div>
+                                        Bán acc: <strong className="text-emerald-400">{formatVnd(m.orderRevenue)}</strong> ({m.orderCount} đơn)
+                                      </div>
+                                      <div>
+                                        Nạp tiền: <strong className="text-sky-400">{formatVnd(m.depositTotal)}</strong> ({m.depositCount} gd)
+                                      </div>
+                                    </div>
+
+                                    {/* Cột Doanh thu bán acc */}
+                                    <div className="w-4 sm:w-7 h-full flex flex-col justify-end items-center">
+                                      {m.orderRevenue > 0 && (
+                                        <span className="text-[9px] sm:text-[10px] font-bold text-emerald-600 dark:text-emerald-400 mb-1">
+                                          {formatShort(m.orderRevenue)}
+                                        </span>
+                                      )}
+                                      <div
+                                        className="w-full rounded-t-md bg-gradient-to-t from-emerald-600 to-emerald-400 transition-all duration-500 shadow-sm min-h-[2px]"
+                                        style={{ height: revPct > 0 ? `${revPct}%` : '2px', opacity: revPct > 0 ? 1 : 0.2 }}
+                                      />
+                                    </div>
+
+                                    {/* Cột Tổng nạp đã duyệt */}
+                                    <div className="w-4 sm:w-7 h-full flex flex-col justify-end items-center">
+                                      {m.depositTotal > 0 && (
+                                        <span className="text-[9px] sm:text-[10px] font-bold text-blue-600 dark:text-blue-400 mb-1">
+                                          {formatShort(m.depositTotal)}
+                                        </span>
+                                      )}
+                                      <div
+                                        className="w-full rounded-t-md bg-gradient-to-t from-blue-600 to-sky-400 transition-all duration-500 shadow-sm min-h-[2px]"
+                                        style={{ height: depPct > 0 ? `${depPct}%` : '2px', opacity: depPct > 0 ? 1 : 0.2 }}
+                                      />
+                                    </div>
+                                  </div>
+                                );
+                              })}
                             </div>
                           </div>
-                        ))}
+                        </div>
+
+                        {/* Nhãn trục X (các tháng) */}
+                        <div className="flex mt-2">
+                          <div className="w-12 sm:w-14 shrink-0" />
+                          <div className="flex-1 grid grid-cols-6 gap-2 sm:gap-4 px-2 sm:px-4 text-center">
+                            {chartRows.map((m) => (
+                              <div key={`lbl-${m.monthKey}`} className="text-[10px] sm:text-xs font-bold text-slate-600 dark:text-slate-300">
+                                T{m.monthLabel}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
                       </div>
 
                       <div className="overflow-x-auto pt-2 border-t border-slate-100 dark:border-slate-800">
