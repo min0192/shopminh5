@@ -7,6 +7,7 @@ interface OrderItem {
   id: number;
   order_code: string;
   product_name: string;
+  account_type?: string;
   price: number;
   status: string;
   created_at: string;
@@ -14,17 +15,17 @@ interface OrderItem {
   account_data: string;
 }
 
-export const OrderHistoryPage: React.FC<{ category: 'type1' | 'type2' }> = ({ category }) => {
+export const OrderHistoryPage: React.FC = () => {
   const { user, openAuthModal, pushToast } = useApp();
   const [orders, setOrders] = useState<OrderItem[]>([]);
   const [copiedId, setCopiedId] = useState<number | null>(null);
 
   useEffect(() => {
     if (!user) return;
-    apiFetch<{ orders: OrderItem[] }>(`/api/user/orders?category=${category}`)
+    apiFetch<{ orders: OrderItem[] }>('/api/user/orders')
       .then((res) => setOrders(res.orders))
       .catch(() => {});
-  }, [user, category]);
+  }, [user]);
 
   if (!user) {
     return (
@@ -46,7 +47,7 @@ export const OrderHistoryPage: React.FC<{ category: 'type1' | 'type2' }> = ({ ca
     <div className="space-y-5 font-body">
       <div className="text-center">
         <h1 className="category-name text-2xl sm:text-3xl font-extrabold font-nav uppercase">
-          LỊCH SỬ MUA — {category === 'type1' ? 'TÀI KHOẢN LOẠI 1' : 'TÀI KHOẢN LOẠI 2'}
+          LỊCH SỬ MUA TÀI KHOẢN
         </h1>
         <div className="category-underline" />
       </div>
@@ -68,7 +69,14 @@ export const OrderHistoryPage: React.FC<{ category: 'type1' | 'type2' }> = ({ ca
                 <tr key={o.id}>
                   <td className="px-4 py-3 font-bold text-[var(--primary-color)]">{o.order_code}</td>
                   <td className="px-4 py-3 font-semibold">
-                    <div>{o.product_name}</div>
+                    <div className="flex items-center gap-1.5">
+                      <span>{o.product_name}</span>
+                      {o.account_type && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-[10px] font-bold uppercase text-slate-600 dark:text-slate-300">
+                          {o.account_type === 'tui_mu' ? 'TÚI MÙ' : o.account_type}
+                        </span>
+                      )}
+                    </div>
                     {o.stock_label && (
                       <div className="text-xs text-slate-400">{o.stock_label}</div>
                     )}
@@ -103,14 +111,14 @@ export const OrderHistoryPage: React.FC<{ category: 'type1' | 'type2' }> = ({ ca
                     </div>
                   </td>
                   <td className="px-4 py-3 text-xs text-slate-500 whitespace-nowrap">
-                    {o.created_at}
+                    {new Date(o.created_at).toLocaleString('vi-VN')}
                   </td>
                 </tr>
               ))}
               {orders.length === 0 && (
                 <tr>
                   <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
-                    Bạn chưa có đơn hàng nào trong mục này.
+                    Bạn chưa có đơn hàng nào.
                   </td>
                 </tr>
               )}

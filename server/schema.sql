@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   balance INTEGER NOT NULL DEFAULT 0,
   commission_balance INTEGER NOT NULL DEFAULT 0,
-  role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('member', 'admin')),
+  role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('member', 'ctv', 'admin')),
   ref_code TEXT NOT NULL UNIQUE,
   referred_by INTEGER REFERENCES users(id),
   status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'locked')),
@@ -55,6 +55,8 @@ CREATE TABLE IF NOT EXISTS stock_items (
   check_status TEXT NOT NULL DEFAULT '',
   check_message TEXT NOT NULL DEFAULT '',
   checked_at TIMESTAMPTZ,
+  seller_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  seller_price INTEGER NOT NULL DEFAULT 0,
   order_id INTEGER,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -66,6 +68,8 @@ CREATE TABLE IF NOT EXISTS orders (
   product_id INTEGER NOT NULL REFERENCES products(id),
   price INTEGER NOT NULL,
   stock_item_id INTEGER REFERENCES stock_items(id),
+  seller_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  seller_payout INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'completed' CHECK(status IN ('completed', 'pending', 'processing', 'cancelled')),
   note TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

@@ -67,7 +67,11 @@ export const ProfilePage: React.FC = () => {
               <h2 className="text-lg font-extrabold font-nav">{user.username}</h2>
               <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600">
                 <ShieldCheck className="w-3.5 h-3.5" />
-                {user.role === 'admin' ? 'Quản trị viên' : 'Thành viên chính thức'}
+                {user.role === 'admin'
+                  ? 'Quản trị viên'
+                  : user.role === 'ctv'
+                  ? 'Cộng tác viên'
+                  : 'Thành viên chính thức'}
               </span>
             </div>
           </div>

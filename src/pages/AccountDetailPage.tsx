@@ -465,7 +465,7 @@ export const AccountDetailPage: React.FC = () => {
 
             <div className="flex gap-2.5">
               <Link
-                to="/lich-su-mua/loai-1"
+                to="/lich-su-mua"
                 className="flex-1 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 text-center font-bold text-sm"
               >
                 Xem Lịch Sử Mua

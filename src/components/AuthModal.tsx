@@ -71,7 +71,7 @@ export const AuthModal: React.FC = () => {
     setSubmitting(true);
     try {
       if (isLogin) {
-        const res = await apiFetch<{ user: { role: 'member' | 'admin' }; redirectTo: string }>(
+        const res = await apiFetch<{ user: { role: 'member' | 'ctv' | 'admin' }; redirectTo: string }>(
           '/api/auth/login',
           {
             method: 'POST',
@@ -83,6 +83,8 @@ export const AuthModal: React.FC = () => {
         openAuthModal(null);
         if (res.user.role === 'admin') {
           navigate('/admin', { replace: true });
+        } else if (res.user.role === 'ctv') {
+          navigate('/ctv', { replace: true });
         }
       } else {
         if (usernameCheck.available === false) {

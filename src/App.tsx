@@ -17,12 +17,16 @@ import {
 } from './pages/ServicesPages';
 import { NewsPage } from './pages/NewsPage';
 import { AdminPage } from './pages/AdminPage';
+import { CtvPage } from './pages/CtvPage';
 
 function StorefrontRoutes() {
   const { user } = useApp();
-  // Role enforcement: Admin only accesses /admin
+  // Role enforcement: Admin only accesses /admin, CTV only accesses /ctv
   if (user?.role === 'admin') {
     return <Navigate to="/admin" replace />;
+  }
+  if (user?.role === 'ctv') {
+    return <Navigate to="/ctv" replace />;
   }
 
   return (
@@ -32,8 +36,9 @@ function StorefrontRoutes() {
         <Route path="/home" element={<HomePage />} />
         <Route path="/tai-khoan/:slug" element={<ProductDetailPage />} />
         <Route path="/tai-khoan/:slug/:accountId" element={<AccountDetailPage />} />
-        <Route path="/lich-su-mua/loai-1" element={<OrderHistoryPage category="type1" />} />
-        <Route path="/lich-su-mua/loai-2" element={<OrderHistoryPage category="type2" />} />
+        <Route path="/lich-su-mua" element={<OrderHistoryPage />} />
+        <Route path="/lich-su-mua/loai-1" element={<Navigate to="/lich-su-mua" replace />} />
+        <Route path="/lich-su-mua/loai-2" element={<Navigate to="/lich-su-mua" replace />} />
         <Route path="/dich-vu/tiep-thi-lien-ket" element={<AffiliatePage />} />
         <Route path="/dich-vu/don-hang-dich-vu" element={<ServiceOrdersPage />} />
         <Route path="/dich-vu/don-hang-vat-pham" element={<ItemOrdersPage mode="orders" />} />
@@ -58,6 +63,8 @@ export function App() {
         <Routes>
           <Route path="/admin" element={<AdminPage />} />
           <Route path="/admin/*" element={<AdminPage />} />
+          <Route path="/ctv" element={<CtvPage />} />
+          <Route path="/ctv/*" element={<CtvPage />} />
           <Route path="/*" element={<StorefrontRoutes />} />
         </Routes>
       </AppProvider>

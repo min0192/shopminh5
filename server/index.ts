@@ -23,7 +23,7 @@ interface AuthUser {
   email: string;
   balance: number;
   commission_balance: number;
-  role: 'member' | 'admin';
+  role: 'member' | 'ctv' | 'admin';
   ref_code: string;
   status: 'active' | 'locked';
   created_at: string;
@@ -90,6 +90,16 @@ function requireAdmin(req: Request, res: Response, next: NextFunction) {
   }
   if (req.user.role !== 'admin') {
     return res.status(403).json({ error: 'Bạn không có quyền truy cập trang quản trị.' });
+  }
+  next();
+}
+
+function requireCtv(req: Request, res: Response, next: NextFunction) {
+  if (!req.user) {
+    return res.status(401).json({ error: 'Chưa đăng nhập.' });
+  }
+  if (req.user.role !== 'ctv') {
+    return res.status(403).json({ error: 'Chỉ tài khoản Cộng tác viên mới có quyền truy cập.' });
   }
   next();
 }
@@ -248,7 +258,7 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
   const { password_hash: _ph, ...safeUser } = userRow;
   res.json({
     user: safeUser,
-    redirectTo: safeUser.role === 'admin' ? '/admin' : '/home',
+    redirectTo: safeUser.role === 'admin' ? '/admin' : safeUser.role === 'ctv' ? '/ctv' : '/home',
   });
 });
 
@@ -705,6 +715,8 @@ app.post('/api/user/purchase', requireAuth, async (req: Request, res: Response) 
         account_type: string;
         label: string;
         price: number;
+        seller_id: number | null;
+        seller_price: number;
         data_enc: string;
       }
 
@@ -713,7 +725,7 @@ app.post('/api/user/purchase', requireAuth, async (req: Request, res: Response) 
 
       if (stockItemId) {
         stockItem = await tx.queryOne<StockRow>(
-          `SELECT id, product_id, item_code, account_type, label, price, data_enc
+          `SELECT id, product_id, item_code, account_type, label, price, seller_id, seller_price, data_enc
            FROM stock_items
            WHERE id = $1 AND status = 'available' FOR UPDATE`,
           [Number(stockItemId)]
@@ -796,7 +808,7 @@ app.post('/api/user/purchase', requireAuth, async (req: Request, res: Response) 
 
       if (!stockItem) {
         stockItem = await tx.queryOne<StockRow>(
-          `SELECT id, product_id, item_code, account_type, label, price, data_enc
+          `SELECT id, product_id, item_code, account_type, label, price, seller_id, seller_price, data_enc
            FROM stock_items
            WHERE product_id = $1 AND status = 'available'
            ORDER BY RANDOM() LIMIT 1 FOR UPDATE`,
@@ -827,10 +839,16 @@ app.post('/api/user/purchase', requireAuth, async (req: Request, res: Response) 
       await tx.query(`UPDATE users SET balance = $1 WHERE id = $2`, [newBalance, userRow.id]);
 
       const orderCode = `#${stockItem.item_code || Math.floor(1000000 + Math.random() * 8999999)}`;
+      const sellerId = stockItem.seller_id || null;
+      const sellerPayout = sellerId
+        ? stockItem.seller_price > 0
+          ? stockItem.seller_price
+          : Math.round(finalPrice / 1.1)
+        : 0;
       const orderRes = await tx.queryOne<{ id: number }>(
-        `INSERT INTO orders (order_code, user_id, product_id, price, stock_item_id, status, note)
-         VALUES ($1, $2, $3, $4, $5, 'completed', 'Giao tự động') RETURNING id`,
-        [orderCode, userRow.id, product.id, finalPrice, stockItem.id]
+        `INSERT INTO orders (order_code, user_id, product_id, price, stock_item_id, seller_id, seller_payout, status, note)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'completed', 'Giao tự động') RETURNING id`,
+        [orderCode, userRow.id, product.id, finalPrice, stockItem.id, sellerId, sellerPayout]
       );
 
       const markSold = await tx.query(
@@ -1508,8 +1526,16 @@ app.get('/api/admin/stock/:productId', requireAdmin, async (req: Request, res: R
   const pid = Number(req.params.productId);
   const { rows: items } = await db.query<Record<string, unknown>>(
     pid > 0
-      ? `SELECT s.*, p.name AS product_name FROM stock_items s JOIN products p ON p.id = s.product_id WHERE s.product_id = $1 ORDER BY s.id DESC`
-      : `SELECT s.*, p.name AS product_name FROM stock_items s JOIN products p ON p.id = s.product_id ORDER BY s.id DESC`,
+      ? `SELECT s.*, p.name AS product_name, u.username AS seller_username
+         FROM stock_items s
+         JOIN products p ON p.id = s.product_id
+         LEFT JOIN users u ON u.id = s.seller_id
+         WHERE s.product_id = $1 ORDER BY s.id DESC`
+      : `SELECT s.*, p.name AS product_name, u.username AS seller_username
+         FROM stock_items s
+         JOIN products p ON p.id = s.product_id
+         LEFT JOIN users u ON u.id = s.seller_id
+         ORDER BY s.id DESC`,
     pid > 0 ? [pid] : []
   );
   res.json({
@@ -1951,6 +1977,194 @@ app.post('/api/admin/users/:id/toggle-status', requireAdmin, async (req: Request
   res.json({ ok: true, status: next });
 });
 
+app.post('/api/admin/users/:id/role', requireAdmin, async (req: Request, res: Response) => {
+  const uid = Number(req.params.id);
+  const nextRole = String(req.body?.role || '').trim();
+  if (!['member', 'ctv'].includes(nextRole)) {
+    return res.status(400).json({ error: 'Vai trò chỉ có thể chuyển giữa Thành viên (member) và Cộng tác viên (ctv).' });
+  }
+  if (uid === req.user!.id) {
+    return res.status(400).json({ error: 'Không thể tự thay đổi vai trò của tài khoản Admin đang đăng nhập.' });
+  }
+  const target = await db.queryOne<{ id: number; username: string; role: string }>(
+    `SELECT id, username, role FROM users WHERE id = $1`,
+    [uid]
+  );
+  if (!target) return res.status(404).json({ error: 'Không tìm thấy người dùng.' });
+  if (target.role === 'admin') {
+    return res.status(400).json({ error: 'Không thể hạ quyền tài khoản Admin khác qua nút này.' });
+  }
+  await db.query(`UPDATE users SET role = $1 WHERE id = $2`, [nextRole, uid]);
+  await logAdmin(req.user!, 'CHANGE_USER_ROLE', target.username, `Đổi vai trò ${target.role} -> ${nextRole}`);
+  res.json({ ok: true, role: nextRole });
+});
+
+app.get('/api/admin/users/:id/detail', requireAdmin, async (req: Request, res: Response) => {
+  const uid = Number(req.params.id);
+  const user = await db.queryOne<Record<string, unknown>>(
+    `SELECT id, username, email, balance, commission_balance, role, ref_code, referred_by, status, created_at
+     FROM users WHERE id = $1`,
+    [uid]
+  );
+  if (!user) return res.status(404).json({ error: 'Không tìm thấy người dùng.' });
+
+  const { rows: orders } = await db.query(
+    `SELECT o.id, o.order_code, o.price, o.status, o.created_at, p.name AS product_name, s.item_code
+     FROM orders o
+     JOIN products p ON p.id = o.product_id
+     LEFT JOIN stock_items s ON s.id = o.stock_item_id
+     WHERE o.user_id = $1
+     ORDER BY o.id DESC LIMIT 30`,
+    [uid]
+  );
+
+  const { rows: deposits } = await db.query(
+    `SELECT id, method, amount, transfer_code, status, created_at
+     FROM deposits WHERE user_id = $1 ORDER BY id DESC LIMIT 30`,
+    [uid]
+  );
+
+  const ctvSummary = await db.queryOne<{
+    available_count: string | number;
+    sold_count: string | number;
+    total_sale_revenue: string | number;
+    total_payout: string | number;
+  }>(
+    `SELECT
+       (SELECT COUNT(*) FROM stock_items WHERE seller_id = $1 AND status = 'available') AS available_count,
+       (SELECT COUNT(*) FROM orders WHERE seller_id = $1 AND status = 'completed') AS sold_count,
+       (SELECT COALESCE(SUM(price), 0) FROM orders WHERE seller_id = $1 AND status = 'completed') AS total_sale_revenue,
+       (SELECT COALESCE(SUM(seller_payout), 0) FROM orders WHERE seller_id = $1 AND status = 'completed') AS total_payout`,
+    [uid]
+  );
+
+  const { rows: ctvSales } = await db.query(
+    `SELECT o.id, o.order_code, o.price AS sale_price, o.seller_payout, o.created_at,
+            u.username AS buyer_username, p.name AS product_name, s.item_code, s.account_type
+     FROM orders o
+     JOIN users u ON u.id = o.user_id
+     JOIN products p ON p.id = o.product_id
+     LEFT JOIN stock_items s ON s.id = o.stock_item_id
+     WHERE o.seller_id = $1 AND o.status = 'completed'
+     ORDER BY o.id DESC LIMIT 30`,
+    [uid]
+  );
+
+  res.json({
+    user,
+    orders,
+    deposits,
+    ctvStats: {
+      availableCount: Number(ctvSummary?.available_count || 0),
+      soldCount: Number(ctvSummary?.sold_count || 0),
+      totalSaleRevenue: Number(ctvSummary?.total_sale_revenue || 0),
+      totalPayout: Number(ctvSummary?.total_payout || 0),
+      recentSales: ctvSales,
+    },
+  });
+});
+
+// Admin Collaborator (CTV) Revenue & Management Overview
+app.get('/api/admin/ctv', requireAdmin, async (_req: Request, res: Response) => {
+  const { rows: ctvs } = await db.query<{
+    id: number;
+    username: string;
+    email: string;
+    status: string;
+    balance: number;
+    created_at: string;
+    available_count: string | number;
+    sold_count: string | number;
+    total_sale_revenue: string | number;
+    total_payout: string | number;
+    current_month_sale_revenue: string | number;
+    current_month_payout: string | number;
+  }>(
+    `SELECT u.id, u.username, u.email, u.status, u.balance, u.created_at,
+       (SELECT COUNT(*) FROM stock_items s WHERE s.seller_id = u.id AND s.status = 'available') AS available_count,
+       (SELECT COUNT(*) FROM orders o WHERE o.seller_id = u.id AND o.status = 'completed') AS sold_count,
+       (SELECT COALESCE(SUM(o.price), 0) FROM orders o WHERE o.seller_id = u.id AND o.status = 'completed') AS total_sale_revenue,
+       (SELECT COALESCE(SUM(o.seller_payout), 0) FROM orders o WHERE o.seller_id = u.id AND o.status = 'completed') AS total_payout,
+       (SELECT COALESCE(SUM(o.price), 0) FROM orders o WHERE o.seller_id = u.id AND o.status = 'completed' AND DATE_TRUNC('month', o.created_at) = DATE_TRUNC('month', NOW())) AS current_month_sale_revenue,
+       (SELECT COALESCE(SUM(o.seller_payout), 0) FROM orders o WHERE o.seller_id = u.id AND o.status = 'completed' AND DATE_TRUNC('month', o.created_at) = DATE_TRUNC('month', NOW())) AS current_month_payout
+     FROM users u
+     WHERE u.role = 'ctv' OR EXISTS (SELECT 1 FROM stock_items s WHERE s.seller_id = u.id) OR EXISTS (SELECT 1 FROM orders o WHERE o.seller_id = u.id)
+     ORDER BY total_sale_revenue DESC, u.id DESC`
+  );
+
+  const { rows: monthlyRaw } = await db.query<{
+    month_key: string;
+    month_label: string;
+    sold_count: string | number;
+    sale_revenue: string | number;
+    seller_payout: string | number;
+  }>(
+    `SELECT
+       TO_CHAR(DATE_TRUNC('month', created_at), 'YYYY-MM') AS month_key,
+       TO_CHAR(DATE_TRUNC('month', created_at), 'MM/YYYY') AS month_label,
+       COUNT(*) AS sold_count,
+       COALESCE(SUM(price), 0) AS sale_revenue,
+       COALESCE(SUM(seller_payout), 0) AS seller_payout
+     FROM orders
+     WHERE seller_id IS NOT NULL AND status = 'completed'
+     GROUP BY DATE_TRUNC('month', created_at)
+     ORDER BY DATE_TRUNC('month', created_at) DESC
+     LIMIT 12`
+  );
+
+  const { rows: recentSales } = await db.query(
+    `SELECT o.id, o.order_code, o.price AS sale_price, o.seller_payout,
+            (o.price - o.seller_payout) AS shop_fee, o.created_at,
+            ctv.id AS seller_id, ctv.username AS ctv_username,
+            buyer.id AS buyer_id, buyer.username AS buyer_username,
+            p.name AS product_name, s.item_code, s.account_type
+     FROM orders o
+     JOIN users ctv ON ctv.id = o.seller_id
+     JOIN users buyer ON buyer.id = o.user_id
+     JOIN products p ON p.id = o.product_id
+     LEFT JOIN stock_items s ON s.id = o.stock_item_id
+     WHERE o.seller_id IS NOT NULL AND o.status = 'completed'
+     ORDER BY o.id DESC LIMIT 100`
+  );
+
+  const totals = ctvs.reduce(
+    (acc, r) => {
+      acc.totalAvailable += Number(r.available_count || 0);
+      acc.totalSold += Number(r.sold_count || 0);
+      acc.totalSaleRevenue += Number(r.total_sale_revenue || 0);
+      acc.totalPayout += Number(r.total_payout || 0);
+      return acc;
+    },
+    { totalAvailable: 0, totalSold: 0, totalSaleRevenue: 0, totalPayout: 0 }
+  );
+
+  res.json({
+    summary: {
+      totalCtvs: ctvs.length,
+      ...totals,
+      totalShopFee: totals.totalSaleRevenue - totals.totalPayout,
+    },
+    ctvs: ctvs.map((c) => ({
+      ...c,
+      available_count: Number(c.available_count || 0),
+      sold_count: Number(c.sold_count || 0),
+      total_sale_revenue: Number(c.total_sale_revenue || 0),
+      total_payout: Number(c.total_payout || 0),
+      current_month_sale_revenue: Number(c.current_month_sale_revenue || 0),
+      current_month_payout: Number(c.current_month_payout || 0),
+    })),
+    monthlyStats: monthlyRaw.map((m) => ({
+      monthKey: m.month_key,
+      monthLabel: m.month_label,
+      soldCount: Number(m.sold_count || 0),
+      saleRevenue: Number(m.sale_revenue || 0),
+      sellerPayout: Number(m.seller_payout || 0),
+      shopFee: Number(m.sale_revenue || 0) - Number(m.seller_payout || 0),
+    })),
+    recentSales,
+  });
+});
+
 // Orders Management
 app.get('/api/admin/orders', requireAdmin, async (_req: Request, res: Response) => {
   const { rows: accountOrders } = await db.query(
@@ -2114,17 +2328,16 @@ app.get('/api/admin/logs', requireAdmin, async (_req: Request, res: Response) =>
   res.json({ logs: rows });
 });
 
-// Admin Image Upload -> Cloudinary (if configured) -> ImgBB (if configured)
-app.post('/api/admin/upload', requireAdmin, async (req: Request, res: Response) => {
-  const { dataUrl = '' } = req.body ?? {};
+// Shared Cloud Image Upload helper (Cloudinary -> ImgBB)
+async function uploadCloudImage(dataUrl: string): Promise<{ status: number; body: Record<string, unknown> }> {
   const match = String(dataUrl).match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)$/);
   if (!match) {
-    return res.status(400).json({ error: 'Định dạng ảnh không hợp lệ (chỉ hỗ trợ PNG, JPG, WEBP, GIF).' });
+    return { status: 400, body: { error: 'Định dạng ảnh không hợp lệ (chỉ hỗ trợ PNG, JPG, WEBP, GIF).' } };
   }
   const base64Data = match[2];
   const buf = Buffer.from(base64Data, 'base64');
   if (buf.length > 5 * 1024 * 1024) {
-    return res.status(400).json({ error: 'Ảnh vượt quá giới hạn 5MB.' });
+    return { status: 400, body: { error: 'Ảnh vượt quá giới hạn 5MB.' } };
   }
 
   const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
@@ -2133,59 +2346,432 @@ app.post('/api/admin/upload', requireAdmin, async (req: Request, res: Response) 
   const cloudSecret = process.env.CLOUDINARY_API_SECRET?.trim();
   const imgbbKey = process.env.IMGBB_API_KEY?.trim();
 
-  try {
-    // 1. Cloudinary Cloud Storage
-    if (cloudName && ((cloudKey && cloudSecret) || cloudPreset)) {
-      const form = new FormData();
-      form.append('file', String(dataUrl));
-      form.append('folder', 'shopminh5');
+  if (cloudName && ((cloudKey && cloudSecret) || cloudPreset)) {
+    const form = new FormData();
+    form.append('file', String(dataUrl));
+    form.append('folder', 'shopminh5');
 
-      if (cloudKey && cloudSecret) {
-        const timestamp = Math.floor(Date.now() / 1000);
-        const toSign = `folder=shopminh5&timestamp=${timestamp}${cloudSecret}`;
-        const signature = crypto.createHash('sha1').update(toSign).digest('hex');
-        form.append('api_key', cloudKey);
-        form.append('timestamp', String(timestamp));
-        form.append('signature', signature);
-      } else if (cloudPreset) {
-        form.append('upload_preset', cloudPreset);
-      }
-
-      const upRes = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, {
-        method: 'POST',
-        body: form,
-      });
-      const upData = (await upRes.json()) as { secure_url?: string; error?: { message?: string } };
-      if (!upRes.ok || !upData.secure_url) {
-        return res.status(502).json({
-          error: `Cloudinary lỗi: ${upData.error?.message || upRes.statusText}`,
-        });
-      }
-      await logAdmin(req.user!, 'UPLOAD_IMAGE_CLOUD', upData.secure_url, 'Cloudinary');
-      return res.status(201).json({ url: upData.secure_url, provider: 'cloudinary' });
+    if (cloudKey && cloudSecret) {
+      const timestamp = Math.floor(Date.now() / 1000);
+      const toSign = `folder=shopminh5&timestamp=${timestamp}${cloudSecret}`;
+      const signature = crypto.createHash('sha1').update(toSign).digest('hex');
+      form.append('api_key', cloudKey);
+      form.append('timestamp', String(timestamp));
+      form.append('signature', signature);
+    } else if (cloudPreset) {
+      form.append('upload_preset', cloudPreset);
     }
 
-    // 2. ImgBB Cloud Storage
-    if (imgbbKey) {
-      const form = new FormData();
-      form.append('image', base64Data);
-      const upRes = await fetch(`https://api.imgbb.com/1/upload?key=${encodeURIComponent(imgbbKey)}`, {
-        method: 'POST',
-        body: form,
-      });
-      const upData = (await upRes.json()) as { data?: { url?: string }; error?: { message?: string } };
-      if (!upRes.ok || !upData.data?.url) {
-        return res.status(502).json({
-          error: `ImgBB lỗi: ${upData.error?.message || upRes.statusText}`,
-        });
-      }
-      await logAdmin(req.user!, 'UPLOAD_IMAGE_CLOUD', upData.data.url, 'ImgBB');
-      return res.status(201).json({ url: upData.data.url, provider: 'imgbb' });
-    }
-
-    return res.status(503).json({
-      error: 'Chưa cấu hình Cloudinary hoặc ImgBB (CLOUDINARY_CLOUD_NAME / IMGBB_API_KEY) để lưu ảnh.',
+    const upRes = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, {
+      method: 'POST',
+      body: form,
     });
+    const upData = (await upRes.json()) as { secure_url?: string; error?: { message?: string } };
+    if (!upRes.ok || !upData.secure_url) {
+      return {
+        status: 502,
+        body: { error: `Cloudinary lỗi: ${upData.error?.message || upRes.statusText}` },
+      };
+    }
+    return { status: 201, body: { url: upData.secure_url, provider: 'cloudinary' } };
+  }
+
+  if (imgbbKey) {
+    const form = new FormData();
+    form.append('image', base64Data);
+    const upRes = await fetch(`https://api.imgbb.com/1/upload?key=${encodeURIComponent(imgbbKey)}`, {
+      method: 'POST',
+      body: form,
+    });
+    const upData = (await upRes.json()) as { data?: { url?: string }; error?: { message?: string } };
+    if (!upRes.ok || !upData.data?.url) {
+      return {
+        status: 502,
+        body: { error: `ImgBB lỗi: ${upData.error?.message || upRes.statusText}` },
+      };
+    }
+    return { status: 201, body: { url: upData.data.url, provider: 'imgbb' } };
+  }
+
+  return {
+    status: 503,
+    body: { error: 'Chưa cấu hình Cloudinary hoặc ImgBB (CLOUDINARY_CLOUD_NAME / IMGBB_API_KEY) để lưu ảnh.' },
+  };
+}
+
+// ---------------- COLLABORATOR (CTV) ROUTES ----------------
+
+app.get('/api/ctv/overview', requireCtv, async (req: Request, res: Response) => {
+  const uid = req.user!.id;
+  const { rows: allowedProducts } = await db.query<{
+    id: number;
+    name: string;
+    slug: string;
+    account_type_default: string;
+  }>(
+    `SELECT id, name, slug, account_type_default
+     FROM products
+     WHERE active = 1 AND type = 'account_select' AND account_type_default IN ('reg', 'log')
+     ORDER BY id ASC`
+  );
+
+  const stockAgg = await db.queryOne<{ available_count: string | number; sold_count: string | number }>(
+    `SELECT
+       COUNT(*) FILTER (WHERE status = 'available') AS available_count,
+       COUNT(*) FILTER (WHERE status = 'sold') AS sold_count
+     FROM stock_items WHERE seller_id = $1`,
+    [uid]
+  );
+
+  const salesAgg = await db.queryOne<{
+    total_sale_revenue: string | number;
+    total_payout: string | number;
+    sold_orders: string | number;
+  }>(
+    `SELECT
+       COUNT(*) AS sold_orders,
+       COALESCE(SUM(price), 0) AS total_sale_revenue,
+       COALESCE(SUM(seller_payout), 0) AS total_payout
+     FROM orders WHERE seller_id = $1 AND status = 'completed'`,
+    [uid]
+  );
+
+  const { rows: monthlyRaw } = await db.query<{
+    month_key: string;
+    month_label: string;
+    sold_count: string | number;
+    sale_revenue: string | number;
+    seller_payout: string | number;
+  }>(
+    `SELECT
+       TO_CHAR(DATE_TRUNC('month', created_at), 'YYYY-MM') AS month_key,
+       TO_CHAR(DATE_TRUNC('month', created_at), 'MM/YYYY') AS month_label,
+       COUNT(*) AS sold_count,
+       COALESCE(SUM(price), 0) AS sale_revenue,
+       COALESCE(SUM(seller_payout), 0) AS seller_payout
+     FROM orders
+     WHERE seller_id = $1 AND status = 'completed'
+     GROUP BY DATE_TRUNC('month', created_at)
+     ORDER BY DATE_TRUNC('month', created_at) DESC
+     LIMIT 12`,
+    [uid]
+  );
+
+  const monthlyMap = new Map<
+    string,
+    { monthKey: string; monthLabel: string; soldCount: number; saleRevenue: number; sellerPayout: number }
+  >();
+  const now = new Date();
+  let curKey = '';
+  for (let i = 5; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const label = `${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+    if (i === 0) curKey = k;
+    monthlyMap.set(k, { monthKey: k, monthLabel: label, soldCount: 0, saleRevenue: 0, sellerPayout: 0 });
+  }
+  for (const r of monthlyRaw) {
+    monthlyMap.set(r.month_key, {
+      monthKey: r.month_key,
+      monthLabel: r.month_label,
+      soldCount: Number(r.sold_count || 0),
+      saleRevenue: Number(r.sale_revenue || 0),
+      sellerPayout: Number(r.seller_payout || 0),
+    });
+  }
+  const monthlyStats = Array.from(monthlyMap.values()).sort((a, b) => b.monthKey.localeCompare(a.monthKey));
+  const curMonth = monthlyMap.get(curKey)!;
+
+  res.json({
+    allowedProducts,
+    summary: {
+      availableCount: Number(stockAgg?.available_count || 0),
+      soldCount: Number(salesAgg?.sold_orders || stockAgg?.sold_count || 0),
+      totalSaleRevenue: Number(salesAgg?.total_sale_revenue || 0),
+      totalPayout: Number(salesAgg?.total_payout || 0),
+      currentMonthSaleRevenue: curMonth.saleRevenue,
+      currentMonthPayout: curMonth.sellerPayout,
+    },
+    monthlyStats,
+  });
+});
+
+app.get('/api/ctv/stock', requireCtv, async (req: Request, res: Response) => {
+  const { rows: items } = await db.query<Record<string, unknown>>(
+    `SELECT s.*, p.name AS product_name
+     FROM stock_items s
+     JOIN products p ON p.id = s.product_id
+     WHERE s.seller_id = $1
+     ORDER BY s.id DESC`,
+    [req.user!.id]
+  );
+  res.json({
+    items: items.map((i) => ({
+      ...i,
+      data_plain: decryptSensitive(String(i.data_enc)),
+      data_enc: undefined,
+    })),
+  });
+});
+
+async function validateCtvStockProduct(productId: number, accountType: string): Promise<string | null> {
+  if (!['reg', 'log'].includes(accountType)) {
+    return 'Cộng tác viên chỉ được đăng acc loại LOG hoặc REG (không được đăng Túi mù hay mục khác).';
+  }
+  const product = await db.queryOne<{ id: number; type: string; account_type_default: string; active: number }>(
+    `SELECT id, type, account_type_default, active FROM products WHERE id = $1`,
+    [productId]
+  );
+  if (!product || product.active !== 1) {
+    return 'Danh mục sản phẩm không tồn tại hoặc đang ẩn.';
+  }
+  if (product.type !== 'account_select' || !['reg', 'log'].includes(product.account_type_default)) {
+    return 'Cộng tác viên không được phép đăng vào Túi mù hoặc Dịch vụ/Vật phẩm.';
+  }
+  return null;
+}
+
+app.post('/api/ctv/stock/create', requireCtv, async (req: Request, res: Response) => {
+  const {
+    productId,
+    credentials,
+    previewImage = '/art/demo-acc.jpg',
+    accountType = 'log',
+    sellerPrice,
+    note = '',
+    rankInfo = 'Cao Thủ',
+    skinsCount = 100,
+    championsCount = 100,
+  } = req.body ?? {};
+  if (!credentials || !String(credentials).includes('|')) {
+    return res.status(400).json({ error: 'Vui lòng nhập tài khoản theo định dạng: tài khoản|mật khẩu' });
+  }
+  const errMsg = await validateCtvStockProduct(Number(productId), String(accountType));
+  if (errMsg) return res.status(400).json({ error: errMsg });
+
+  const basePrice = Math.round(Number(sellerPrice));
+  if (!Number.isFinite(basePrice) || basePrice <= 0) {
+    return res.status(400).json({ error: 'Giá gốc nhận về phải lớn hơn 0.' });
+  }
+  const displayPrice = Math.round(basePrice * 1.1);
+  const itemCode = String(Math.floor(10000000 + Math.random() * 89999999));
+
+  const r = await db.queryOne<{ id: number }>(
+    `INSERT INTO stock_items (product_id, item_code, account_type, label, rank_info, skins_count, champions_count, price, seller_id, seller_price, data_enc, preview_image, note, status)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'available') RETURNING id`,
+    [
+      Number(productId),
+      itemCode,
+      String(accountType),
+      `Tài khoản #${itemCode}`,
+      String(rankInfo),
+      Number(skinsCount) || 0,
+      Number(championsCount) || 0,
+      displayPrice,
+      req.user!.id,
+      basePrice,
+      encryptSensitive(String(credentials).trim()),
+      String(previewImage || '/art/demo-acc.jpg').trim(),
+      String(note).trim(),
+    ]
+  );
+  res.status(201).json({ id: r!.id, itemCode, sellerPrice: basePrice, displayPrice });
+});
+
+app.post('/api/ctv/stock/bulk', requireCtv, async (req: Request, res: Response) => {
+  const {
+    productId,
+    lines,
+    accountType = 'log',
+    sellerPrice,
+    previewImage = '/art/demo-acc.jpg',
+    note = 'Thông tin Đổi được Mật khẩu và số điện thoại',
+    rankInfo = 'Cao Thủ',
+    skinsCount = 30,
+    championsCount = 50,
+  } = req.body ?? {};
+  const errMsg = await validateCtvStockProduct(Number(productId), String(accountType));
+  if (errMsg) return res.status(400).json({ error: errMsg });
+
+  const basePrice = Math.round(Number(sellerPrice));
+  if (!Number.isFinite(basePrice) || basePrice <= 0) {
+    return res.status(400).json({ error: 'Giá gốc nhận về phải lớn hơn 0.' });
+  }
+  const displayPrice = Math.round(basePrice * 1.1);
+  const rawLines = String(lines || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.includes('|'));
+  if (!rawLines.length) {
+    return res.status(400).json({ error: 'Vui lòng nhập ít nhất 1 dòng tài khoản|mật khẩu hợp lệ.' });
+  }
+
+  let count = 0;
+  await db.withTransaction(async (tx) => {
+    for (const line of rawLines) {
+      count += 1;
+      const itemCode = String(Math.floor(10000000 + Math.random() * 89999999));
+      await tx.query(
+        `INSERT INTO stock_items (product_id, item_code, account_type, label, rank_info, skins_count, champions_count, price, seller_id, seller_price, data_enc, preview_image, note, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'available')`,
+        [
+          Number(productId),
+          itemCode,
+          String(accountType),
+          `Tài khoản #${itemCode}`,
+          String(rankInfo),
+          Number(skinsCount) || 0,
+          Number(championsCount) || 0,
+          displayPrice,
+          req.user!.id,
+          basePrice,
+          encryptSensitive(line),
+          String(previewImage || '/art/demo-acc.jpg'),
+          String(note),
+        ]
+      );
+    }
+  });
+  res.status(201).json({ ok: true, count, sellerPrice: basePrice, displayPrice });
+});
+
+app.put('/api/ctv/stock/:id', requireCtv, async (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  const { credentials, previewImage, accountType, sellerPrice, note } = req.body ?? {};
+  if (!['reg', 'log'].includes(String(accountType))) {
+    return res.status(400).json({ error: 'Cộng tác viên chỉ được dùng loại REG hoặc LOG.' });
+  }
+  const existing = await db.queryOne<{ status: string; data_enc: string; seller_id: number | null }>(
+    `SELECT status, data_enc, seller_id FROM stock_items WHERE id = $1`,
+    [id]
+  );
+  if (!existing || existing.seller_id !== req.user!.id) {
+    return res.status(404).json({ error: 'Không tìm thấy tài khoản thuộc kho của bạn.' });
+  }
+  if (existing.status === 'sold') {
+    return res.status(400).json({ error: 'Không thể sửa tài khoản đã bán.' });
+  }
+  const basePrice = Math.round(Number(sellerPrice));
+  if (!Number.isFinite(basePrice) || basePrice <= 0) {
+    return res.status(400).json({ error: 'Giá gốc phải lớn hơn 0.' });
+  }
+  const displayPrice = Math.round(basePrice * 1.1);
+  const cleanCreds = String(credentials).trim();
+  const credsChanged = decryptSensitive(existing.data_enc) !== cleanCreds;
+
+  await db.query(
+    credsChanged
+      ? `UPDATE stock_items SET data_enc = $1, preview_image = $2, account_type = $3, price = $4, seller_price = $5, note = $6, check_status = '', check_message = '', checked_at = NULL WHERE id = $7`
+      : `UPDATE stock_items SET data_enc = $1, preview_image = $2, account_type = $3, price = $4, seller_price = $5, note = $6 WHERE id = $7`,
+    [
+      encryptSensitive(cleanCreds),
+      String(previewImage || '/art/demo-acc.jpg'),
+      String(accountType),
+      displayPrice,
+      basePrice,
+      String(note || ''),
+      id,
+    ]
+  );
+  res.json({ ok: true, sellerPrice: basePrice, displayPrice });
+});
+
+app.delete('/api/ctv/stock/:id', requireCtv, async (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  const row = await db.queryOne<{ status: string; seller_id: number | null }>(
+    `SELECT status, seller_id FROM stock_items WHERE id = $1`,
+    [id]
+  );
+  if (!row || row.seller_id !== req.user!.id) {
+    return res.status(404).json({ error: 'Không tìm thấy tài khoản thuộc kho của bạn.' });
+  }
+  if (row.status === 'sold') {
+    return res.status(400).json({ error: 'Không thể xóa tài khoản đã bán.' });
+  }
+  await db.query(`DELETE FROM stock_items WHERE id = $1`, [id]);
+  res.json({ ok: true });
+});
+
+app.post('/api/ctv/stock/:id/check', requireCtv, async (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  const row = await db.queryOne<{ id: number; item_code: string; data_enc: string; status: string; seller_id: number | null }>(
+    `SELECT id, item_code, data_enc, status, seller_id FROM stock_items WHERE id = $1`,
+    [id]
+  );
+  if (!row || row.seller_id !== req.user!.id) {
+    return res.status(404).json({ error: 'Không tìm thấy tài khoản thuộc kho của bạn.' });
+  }
+  if (row.status === 'sold') {
+    return res.status(400).json({ error: 'Không thể check tài khoản đã bán.' });
+  }
+
+  const credentials = decryptSensitive(row.data_enc);
+  const { checkGarenaAccountFast } = await import('./fastChecker.ts');
+  const result = await checkGarenaAccountFast(credentials, 12000);
+
+  await db.query(
+    `UPDATE stock_items SET check_status = $1, check_message = $2, checked_at = NOW() WHERE id = $3`,
+    [result.status, result.message, row.id]
+  );
+
+  res.json({
+    ok: true,
+    id: row.id,
+    itemCode: row.item_code,
+    check_status: result.status,
+    check_message: result.message,
+    checked_at: new Date().toISOString(),
+    result,
+  });
+});
+
+app.get('/api/ctv/sales', requireCtv, async (req: Request, res: Response) => {
+  const { rows } = await db.query<Record<string, unknown>>(
+    `SELECT o.id, o.order_code, o.price AS sale_price, o.seller_payout,
+            (o.price - o.seller_payout) AS shop_fee, o.created_at,
+            u.username AS buyer_username,
+            p.name AS product_name,
+            s.item_code, s.account_type, s.data_enc
+     FROM orders o
+     JOIN users u ON u.id = o.user_id
+     JOIN products p ON p.id = o.product_id
+     LEFT JOIN stock_items s ON s.id = o.stock_item_id
+     WHERE o.seller_id = $1 AND o.status = 'completed'
+     ORDER BY o.id DESC LIMIT 200`,
+    [req.user!.id]
+  );
+  res.json({
+    sales: rows.map((r) => ({
+      ...r,
+      data_plain: r.data_enc ? decryptSensitive(String(r.data_enc)) : '',
+      data_enc: undefined,
+    })),
+  });
+});
+
+app.post('/api/ctv/upload', requireCtv, async (req: Request, res: Response) => {
+  try {
+    const out = await uploadCloudImage(String(req.body?.dataUrl || ''));
+    return res.status(out.status).json(out.body);
+  } catch (err) {
+    console.error('CTV upload error:', err);
+    return res.status(500).json({ error: 'Lỗi tải ảnh lên cloud.' });
+  }
+});
+
+// Admin Image Upload -> Cloudinary (if configured) -> ImgBB (if configured)
+app.post('/api/admin/upload', requireAdmin, async (req: Request, res: Response) => {
+  try {
+    const out = await uploadCloudImage(String(req.body?.dataUrl || ''));
+    if (out.status === 201 && out.body.url) {
+      await logAdmin(
+        req.user!,
+        'UPLOAD_IMAGE_CLOUD',
+        String(out.body.url),
+        String(out.body.provider || 'cloud')
+      );
+    }
+    return res.status(out.status).json(out.body);
   } catch (err) {
     console.error('Upload error:', err);
     return res.status(500).json({ error: 'Lỗi tải ảnh lên cloud.' });

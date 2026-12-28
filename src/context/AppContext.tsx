@@ -7,7 +7,7 @@ export interface User {
   email: string;
   balance: number;
   commission_balance: number;
-  role: 'member' | 'admin';
+  role: 'member' | 'ctv' | 'admin';
   ref_code: string;
   status: 'active' | 'locked';
   created_at: string;

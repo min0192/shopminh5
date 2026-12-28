@@ -50,7 +50,7 @@ export function decryptSensitive(cipherText: string): string {
 
 export interface SessionPayload {
   uid: number;
-  role: 'member' | 'admin';
+  role: 'member' | 'ctv' | 'admin';
   exp: number;
 }
 

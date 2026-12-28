@@ -61,12 +61,9 @@ const MENU_ITEMS: NavItem[] = [
   {
     id: 'history',
     label: 'LỊCH SỬ MUA',
+    to: '/lich-su-mua',
     icon: <History className="w-4 h-4" />,
     gradient: 'linear-gradient(135deg, #22c55e, #15803d)',
-    children: [
-      { label: 'Tài khoản loại 1', to: '/lich-su-mua/loai-1' },
-      { label: 'Tài khoản loại 2', to: '/lich-su-mua/loai-2' },
-    ],
   },
   {
     id: 'services',

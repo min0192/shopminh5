@@ -31,6 +31,9 @@ import {
   Image as ImageIcon,
   Zap,
   Loader2,
+  KeyRound,
+  Briefcase,
+  Eye,
 } from 'lucide-react';
 import { apiFetch, formatVnd } from '../lib/api';
 import { useApp } from '../context/AppContext';
@@ -41,6 +44,7 @@ type AdminTab =
   | 'stock'
   | 'deposits'
   | 'users'
+  | 'ctv_manage'
   | 'orders'
   | 'news'
   | 'settings'
@@ -53,6 +57,7 @@ const TABS: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
   { id: 'stock', label: 'Kho tài khoản', icon: <Database className="w-4 h-4" /> },
   { id: 'deposits', label: 'Tổng lịch sử nạp', icon: <Wallet className="w-4 h-4" /> },
   { id: 'users', label: 'Người dùng', icon: <Users className="w-4 h-4" /> },
+  { id: 'ctv_manage', label: 'Quản lý CTV', icon: <Briefcase className="w-4 h-4" /> },
   { id: 'orders', label: 'Đơn hàng', icon: <ShoppingBag className="w-4 h-4" /> },
   { id: 'news', label: 'Tin tức', icon: <Newspaper className="w-4 h-4" /> },
   { id: 'settings', label: 'Cài đặt Shop', icon: <SettingsIcon className="w-4 h-4" /> },
@@ -149,6 +154,9 @@ export const AdminPage: React.FC = () => {
       check_status?: string;
       check_message?: string;
       checked_at?: string | null;
+      seller_id?: number | null;
+      seller_username?: string | null;
+      seller_price?: number;
       data_plain: string;
       created_at: string;
     }>
@@ -204,6 +212,84 @@ export const AdminPage: React.FC = () => {
   >([]);
   const [userSearch, setUserSearch] = useState('');
   const [balanceDelta, setBalanceDelta] = useState<Record<number, string>>({});
+  const [userDetail, setUserDetail] = useState<{
+    user: {
+      id: number;
+      username: string;
+      email: string;
+      balance: number;
+      commission_balance: number;
+      role: string;
+      ref_code: string;
+      status: string;
+      created_at: string;
+    };
+    orders: Array<{ id: number; order_code: string; price: number; status: string; created_at: string; product_name: string; item_code?: string }>;
+    deposits: Array<{ id: number; method: string; amount: number; transfer_code: string; status: string; created_at: string }>;
+    ctvStats: {
+      availableCount: number;
+      soldCount: number;
+      totalSaleRevenue: number;
+      totalPayout: number;
+      recentSales: Array<{ id: number; order_code: string; sale_price: number; seller_payout: number; created_at: string; buyer_username: string; product_name: string; item_code: string; account_type: string }>;
+    };
+  } | null>(null);
+
+  // Admin Change Password Modal state
+  const [pwOpen, setPwOpen] = useState(false);
+  const [curPw, setCurPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
+  const [pwSaving, setPwSaving] = useState(false);
+
+  // CTV Management tab state
+  const [ctvData, setCtvData] = useState<{
+    summary: {
+      totalCtvs: number;
+      totalAvailable: number;
+      totalSold: number;
+      totalSaleRevenue: number;
+      totalPayout: number;
+      totalShopFee: number;
+    };
+    ctvs: Array<{
+      id: number;
+      username: string;
+      email: string;
+      status: string;
+      balance: number;
+      created_at: string;
+      available_count: number;
+      sold_count: number;
+      total_sale_revenue: number;
+      total_payout: number;
+      current_month_sale_revenue: number;
+      current_month_payout: number;
+    }>;
+    monthlyStats: Array<{
+      monthKey: string;
+      monthLabel: string;
+      soldCount: number;
+      saleRevenue: number;
+      sellerPayout: number;
+      shopFee: number;
+    }>;
+    recentSales: Array<{
+      id: number;
+      order_code: string;
+      sale_price: number;
+      seller_payout: number;
+      shop_fee: number;
+      created_at: string;
+      seller_id: number;
+      ctv_username: string;
+      buyer_id: number;
+      buyer_username: string;
+      product_name: string;
+      item_code: string;
+      account_type: string;
+    }>;
+  } | null>(null);
 
   // Orders state
   const [ordersData, setOrdersData] = useState<{
@@ -250,7 +336,7 @@ export const AdminPage: React.FC = () => {
         method: 'POST',
         body: JSON.stringify({ filename: file.name, dataUrl }),
       });
-      pushToast('success', `Đã tải ảnh lên${res.provider ? ` (${res.provider})` : ''}!`);
+      pushToast('success', 'Đã tải ảnh lên thành công!');
       return res.url;
     } catch (err) {
       pushToast('error', err instanceof Error ? err.message : 'Lỗi tải ảnh.');
@@ -301,6 +387,8 @@ export const AdminPage: React.FC = () => {
       } else if (currentTab === 'users') {
         const res = await apiFetch<{ users: typeof usersList }>(`/api/admin/users?q=${encodeURIComponent(userSearch)}`);
         setUsersList(res.users);
+      } else if (currentTab === 'ctv_manage') {
+        setCtvData(await apiFetch('/api/admin/ctv'));
       } else if (currentTab === 'orders') {
         setOrdersData(await apiFetch('/api/admin/orders'));
       } else if (currentTab === 'news') {
@@ -324,6 +412,15 @@ export const AdminPage: React.FC = () => {
       }
     } catch (err) {
       pushToast('error', err instanceof Error ? err.message : 'Lỗi tải dữ liệu admin.');
+    }
+  }
+
+  async function openUserDetail(uid: number) {
+    try {
+      const res = await apiFetch<NonNullable<typeof userDetail>>(`/api/admin/users/${uid}/detail`);
+      setUserDetail(res);
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Không tải được thông tin người dùng.');
     }
   }
 
@@ -358,7 +455,9 @@ export const AdminPage: React.FC = () => {
                   body: JSON.stringify({ username: loginUser, password: loginPass }),
                 });
                 await refreshAuth();
-                if (res.user.role !== 'admin') {
+                if (res.user.role === 'ctv') {
+                  navigate('/ctv', { replace: true });
+                } else if (res.user.role !== 'admin') {
                   navigate('/home', { replace: true });
                 }
               } catch (err) {
@@ -484,7 +583,15 @@ export const AdminPage: React.FC = () => {
           ))}
         </nav>
 
-        <div className="p-3 border-t border-slate-800 space-y-2">
+        <div className="p-3 border-t border-slate-800 space-y-1.5">
+          <button
+            type="button"
+            onClick={() => setPwOpen(true)}
+            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold text-amber-300 hover:bg-slate-800 transition cursor-pointer"
+          >
+            <KeyRound className="w-4 h-4 shrink-0" />
+            {!sidebarCollapsed && <span>Đổi mật khẩu</span>}
+          </button>
           <button
             type="button"
             onClick={async () => {
@@ -570,6 +677,15 @@ export const AdminPage: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setPwOpen(true)}
+              className="px-3 py-1.5 rounded-full bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs font-bold text-amber-700 dark:text-amber-300 inline-flex items-center gap-1.5 cursor-pointer"
+              title="Đổi mật khẩu tài khoản Admin"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Đổi mật khẩu</span>
+            </button>
             <button
               type="button"
               onClick={() =>
@@ -1188,7 +1304,7 @@ export const AdminPage: React.FC = () => {
                     }}
                     className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs cursor-pointer disabled:opacity-60"
                   >
-                    {uploadingImg ? 'ĐANG ĐẨY ẢNH LÊN CLOUDINARY...' : '+ LƯU TÀI KHOẢN VÀO KHO'}
+                    {uploadingImg ? 'ĐANG TẢI ẢNH LÊN...' : '+ LƯU TÀI KHOẢN VÀO KHO'}
                   </button>
                 </div>
 
@@ -1238,7 +1354,7 @@ export const AdminPage: React.FC = () => {
                     }}
                     className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer disabled:opacity-60"
                   >
-                    {uploadingImg ? 'ĐANG ĐẨY ẢNH LÊN CLOUDINARY...' : 'NHẬP HÀNG LOẠT VÀO POSTGRESQL'}
+                    {uploadingImg ? 'ĐANG TẢI ẢNH LÊN...' : 'NHẬP HÀNG LOẠT VÀO POSTGRESQL'}
                   </button>
                 </div>
               </div>
@@ -1380,6 +1496,11 @@ export const AdminPage: React.FC = () => {
                             <div>
                               <div className="font-bold">#{s.item_code}</div>
                               <div className="text-[10px] text-slate-400 line-clamp-1">{s.product_name}</div>
+                              {s.seller_username && (
+                                <div className="text-[10px] font-bold text-emerald-600">
+                                  CTV: {s.seller_username} ({formatVnd(s.seller_price || 0)})
+                                </div>
+                              )}
                             </div>
                           </td>
                           <td className="px-3 py-2.5 font-mono text-emerald-700 dark:text-emerald-300">
@@ -1874,16 +1995,36 @@ export const AdminPage: React.FC = () => {
                       <th className="px-4 py-3">Số dư</th>
                       <th className="px-4 py-3">Điều chỉnh số dư (+/-)</th>
                       <th className="px-4 py-3">Trạng thái</th>
+                      <th className="px-4 py-3">Thao tác</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {usersList.map((u) => (
                       <tr key={u.id}>
                         <td className="px-4 py-3 font-bold">
-                          {u.username}
+                          <button
+                            type="button"
+                            onClick={() => openUserDetail(u.id)}
+                            className="text-left hover:text-blue-600 hover:underline cursor-pointer"
+                            title="Bấm để xem thông tin chi tiết người dùng"
+                          >
+                            {u.username}
+                          </button>
                           <div className="text-[11px] font-normal text-slate-400">{u.email}</div>
                         </td>
-                        <td className="px-4 py-3 uppercase text-xs font-bold">{u.role}</td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-bold uppercase ${
+                              u.role === 'admin'
+                                ? 'bg-violet-100 text-violet-700'
+                                : u.role === 'ctv'
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                            }`}
+                          >
+                            {u.role}
+                          </span>
+                        </td>
                         <td className="px-4 py-3 font-bold text-blue-600">{formatVnd(u.balance)}</td>
                         <td className="px-4 py-3">
                           <div className="flex items-center gap-1.5">
@@ -1930,10 +2071,226 @@ export const AdminPage: React.FC = () => {
                             {u.status}
                           </button>
                         </td>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openUserDetail(u.id)}
+                              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" /> Chi tiết
+                            </button>
+                            {u.role !== 'admin' && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const nextRole = u.role === 'ctv' ? 'member' : 'ctv';
+                                  await apiFetch(`/api/admin/users/${u.id}/role`, {
+                                    method: 'POST',
+                                    body: JSON.stringify({ role: nextRole }),
+                                  });
+                                  pushToast('success', `Đã chuyển ${u.username} sang vai trò ${nextRole.toUpperCase()}`);
+                                  loadTab('users');
+                                }}
+                                className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer ${
+                                  u.role === 'ctv'
+                                    ? 'bg-amber-100 text-amber-800 hover:bg-amber-200'
+                                    : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                }`}
+                              >
+                                {u.role === 'ctv' ? 'Về Member' : 'Cấp CTV'}
+                              </button>
+                            )}
+                          </div>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
+              </div>
+            </div>
+          )}
+
+          {/* 5B. CTV MANAGEMENT */}
+          {tab === 'ctv_manage' && ctvData && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
+                {[
+                  { label: 'Tổng Cộng tác viên', val: ctvData.summary.totalCtvs, color: 'text-violet-600' },
+                  { label: 'Acc CTV đang bán', val: ctvData.summary.totalAvailable, color: 'text-amber-600' },
+                  { label: 'Acc CTV đã bán', val: ctvData.summary.totalSold, color: 'text-sky-600' },
+                  { label: 'Tổng tiền bán acc CTV', val: formatVnd(ctvData.summary.totalSaleRevenue), color: 'text-blue-600' },
+                  { label: 'Tổng tiền thực nhận CTV', val: formatVnd(ctvData.summary.totalPayout), color: 'text-emerald-600' },
+                  { label: 'Phí sàn Shop thu (10%)', val: formatVnd(ctvData.summary.totalShopFee), color: 'text-teal-600' },
+                ].map((stat, i) => (
+                  <div
+                    key={i}
+                    className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-sm"
+                  >
+                    <div className="text-xs text-slate-500">{stat.label}</div>
+                    <div className={`text-lg sm:text-xl font-extrabold mt-1 ${stat.color}`}>{stat.val}</div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
+                <h3 className="font-nav font-bold text-sm">DOANH SỐ CỘNG TÁC VIÊN THEO THÁNG</h3>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs sm:text-sm text-left">
+                    <thead className="bg-slate-50 dark:bg-slate-800 text-xs uppercase text-slate-500">
+                      <tr>
+                        <th className="px-4 py-2.5">Tháng</th>
+                        <th className="px-4 py-2.5">Acc đã bán</th>
+                        <th className="px-4 py-2.5">Số tiền bán acc (+10%)</th>
+                        <th className="px-4 py-2.5">Số tiền thực nhận CTV</th>
+                        <th className="px-4 py-2.5">Phí sàn 10%</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {ctvData.monthlyStats.map((m) => (
+                        <tr key={m.monthKey}>
+                          <td className="px-4 py-2.5 font-bold">{m.monthLabel}</td>
+                          <td className="px-4 py-2.5">{m.soldCount} acc</td>
+                          <td className="px-4 py-2.5 font-bold text-blue-600">{formatVnd(m.saleRevenue)}</td>
+                          <td className="px-4 py-2.5 font-bold text-emerald-600">{formatVnd(m.sellerPayout)}</td>
+                          <td className="px-4 py-2.5 font-semibold text-teal-600">{formatVnd(m.shopFee)}</td>
+                        </tr>
+                      ))}
+                      {ctvData.monthlyStats.length === 0 && (
+                        <tr>
+                          <td colSpan={5} className="px-4 py-6 text-center text-slate-400">
+                            Chưa có dữ liệu bán hàng của Cộng tác viên.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-nav font-bold text-sm">DANH SÁCH CỘNG TÁC VIÊN ({ctvData.ctvs.length})</h3>
+                  <span className="text-xs text-slate-400">
+                    Để cấp quyền CTV cho tài khoản mới, vào mục Người dùng → bấm "Cấp CTV"
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs sm:text-sm text-left">
+                    <thead className="bg-slate-50 dark:bg-slate-800 text-xs uppercase text-slate-500">
+                      <tr>
+                        <th className="px-4 py-2.5">Cộng tác viên</th>
+                        <th className="px-4 py-2.5">Đang bán / Đã bán</th>
+                        <th className="px-4 py-2.5">Tháng này (Bán / Thực nhận)</th>
+                        <th className="px-4 py-2.5">Tổng số tiền bán acc</th>
+                        <th className="px-4 py-2.5">Tổng thực nhận CTV</th>
+                        <th className="px-4 py-2.5">Thao tác</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {ctvData.ctvs.map((c) => (
+                        <tr key={c.id}>
+                          <td className="px-4 py-2.5 font-bold">
+                            <button
+                              type="button"
+                              onClick={() => openUserDetail(c.id)}
+                              className="text-left text-blue-600 hover:underline cursor-pointer"
+                            >
+                              {c.username}
+                            </button>
+                            <div className="text-[11px] font-normal text-slate-400">{c.email}</div>
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <span className="font-bold text-amber-600">{c.available_count}</span> /{' '}
+                            <span className="font-bold text-emerald-600">{c.sold_count}</span>
+                          </td>
+                          <td className="px-4 py-2.5 text-xs">
+                            <div className="font-bold text-blue-600">Bán: {formatVnd(c.current_month_sale_revenue)}</div>
+                            <div className="font-bold text-emerald-600">Nhận: {formatVnd(c.current_month_payout)}</div>
+                          </td>
+                          <td className="px-4 py-2.5 font-bold text-blue-600">{formatVnd(c.total_sale_revenue)}</td>
+                          <td className="px-4 py-2.5 font-extrabold text-emerald-600">{formatVnd(c.total_payout)}</td>
+                          <td className="px-4 py-2.5">
+                            <button
+                              type="button"
+                              onClick={() => openUserDetail(c.id)}
+                              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" /> Xem thông tin
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                      {ctvData.ctvs.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                            Chưa có Cộng tác viên nào.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
+                <h3 className="font-nav font-bold text-sm">LỊCH SỬ BÁN ACC CỘNG TÁC VIÊN ({ctvData.recentSales.length})</h3>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-slate-50 dark:bg-slate-800 uppercase text-slate-500">
+                      <tr>
+                        <th className="px-3 py-2.5">Mã đơn / Acc</th>
+                        <th className="px-3 py-2.5">CTV bán</th>
+                        <th className="px-3 py-2.5">Người mua</th>
+                        <th className="px-3 py-2.5">Sản phẩm</th>
+                        <th className="px-3 py-2.5">Số tiền bán acc</th>
+                        <th className="px-3 py-2.5">Phí 10%</th>
+                        <th className="px-3 py-2.5">Số tiền thực nhận</th>
+                        <th className="px-3 py-2.5">Thời gian</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {ctvData.recentSales.map((s) => (
+                        <tr key={s.id}>
+                          <td className="px-3 py-2.5 font-bold">
+                            {s.order_code}
+                            <div className="text-[10px] text-slate-400">#{s.item_code}</div>
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <button
+                              type="button"
+                              onClick={() => openUserDetail(s.seller_id)}
+                              className="font-bold text-emerald-600 hover:underline cursor-pointer"
+                            >
+                              {s.ctv_username}
+                            </button>
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <button
+                              type="button"
+                              onClick={() => openUserDetail(s.buyer_id)}
+                              className="font-bold text-violet-600 hover:underline cursor-pointer"
+                            >
+                              {s.buyer_username}
+                            </button>
+                          </td>
+                          <td className="px-3 py-2.5">{s.product_name}</td>
+                          <td className="px-3 py-2.5 font-bold text-blue-600">{formatVnd(s.sale_price)}</td>
+                          <td className="px-3 py-2.5 text-slate-500">{formatVnd(s.shop_fee)}</td>
+                          <td className="px-3 py-2.5 font-extrabold text-emerald-600">{formatVnd(s.seller_payout)}</td>
+                          <td className="px-3 py-2.5 text-slate-400">{new Date(s.created_at).toLocaleString('vi-VN')}</td>
+                        </tr>
+                      ))}
+                      {ctvData.recentSales.length === 0 && (
+                        <tr>
+                          <td colSpan={8} className="px-3 py-6 text-center text-slate-400">
+                            Chưa có đơn hàng CTV nào.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
           )}
@@ -2655,6 +3012,269 @@ export const AdminPage: React.FC = () => {
           )}
         </main>
       </div>
+
+      {/* Admin Change Password Modal */}
+      {pwOpen && (
+        <div className="fixed inset-0 z-50 swal2-backdrop flex items-center justify-center p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (newPw.length < 6) return pushToast('error', 'Mật khẩu mới tối thiểu 6 ký tự.');
+              if (newPw !== confirmPw) return pushToast('error', 'Xác nhận mật khẩu chưa khớp.');
+              setPwSaving(true);
+              try {
+                await apiFetch('/api/auth/change-password', {
+                  method: 'POST',
+                  body: JSON.stringify({ currentPassword: curPw, newPassword: newPw }),
+                });
+                pushToast('success', 'Đổi mật khẩu Admin thành công!');
+                setCurPw('');
+                setNewPw('');
+                setConfirmPw('');
+                setPwOpen(false);
+              } finally {
+                setPwSaving(false);
+              }
+            }}
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl p-6 shadow-2xl border border-slate-200 dark:border-slate-700 space-y-3.5 text-xs"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-nav font-bold text-base flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-amber-500" /> ĐỔI MẬT KHẨU ADMIN
+              </h3>
+              <button type="button" onClick={() => setPwOpen(false)} className="cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block font-bold mb-1">Mật khẩu hiện tại</label>
+              <input
+                type="password"
+                required
+                value={curPw}
+                onChange={(e) => setCurPw(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              />
+            </div>
+            <div>
+              <label className="block font-bold mb-1">Mật khẩu mới</label>
+              <input
+                type="password"
+                required
+                value={newPw}
+                onChange={(e) => setNewPw(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              />
+            </div>
+            <div>
+              <label className="block font-bold mb-1">Nhập lại mật khẩu mới</label>
+              <input
+                type="password"
+                required
+                value={confirmPw}
+                onChange={(e) => setConfirmPw(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPwOpen(false)}
+                className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 font-bold cursor-pointer"
+              >
+                Đóng
+              </button>
+              <button
+                type="submit"
+                disabled={pwSaving}
+                className="px-4 py-2 rounded-xl bg-blue-600 text-white font-bold cursor-pointer disabled:opacity-60"
+              >
+                {pwSaving ? 'Đang lưu...' : 'Cập nhật mật khẩu'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Admin User Detail Modal */}
+      {userDetail && (
+        <div
+          className="fixed inset-0 z-50 swal2-backdrop flex items-center justify-center p-4"
+          onClick={() => setUserDetail(null)}
+        >
+          <div
+            className="w-full max-w-3xl max-h-[88vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-2xl p-6 shadow-2xl border border-slate-200 dark:border-slate-700 space-y-5 text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="font-nav font-bold text-base">
+                  THÔNG TIN NGƯỜI DÙNG: {userDetail.user.username} (#{userDetail.user.id})
+                </h3>
+                <p className="text-slate-400">
+                  {userDetail.user.email || 'Chưa có email'} • Tạo ngày{' '}
+                  {new Date(userDetail.user.created_at).toLocaleString('vi-VN')}
+                </p>
+              </div>
+              <button type="button" onClick={() => setUserDetail(null)} className="p-1 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800">
+                <div className="text-slate-400">Vai trò</div>
+                <div className="font-extrabold uppercase text-sm mt-0.5">{userDetail.user.role}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800">
+                <div className="text-slate-400">Số dư hiện tại</div>
+                <div className="font-extrabold text-blue-600 text-sm mt-0.5">{formatVnd(userDetail.user.balance)}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800">
+                <div className="text-slate-400">Hoa hồng TTLK</div>
+                <div className="font-extrabold text-emerald-600 text-sm mt-0.5">
+                  {formatVnd(userDetail.user.commission_balance)}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800">
+                <div className="text-slate-400">Mã giới thiệu / Trạng thái</div>
+                <div className="font-bold mt-0.5">
+                  {userDetail.user.ref_code} • <span className="uppercase">{userDetail.user.status}</span>
+                </div>
+              </div>
+            </div>
+
+            {userDetail.user.role !== 'admin' && (
+              <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800">
+                <div>
+                  <div className="font-bold text-emerald-800 dark:text-emerald-300">Phân quyền tài khoản</div>
+                  <div className="text-[11px] text-slate-500">
+                    Chuyển đổi giữa Thành viên mua hàng và Cộng tác viên đăng acc (LOG/REG)
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const nextRole = userDetail.user.role === 'ctv' ? 'member' : 'ctv';
+                    await apiFetch(`/api/admin/users/${userDetail.user.id}/role`, {
+                      method: 'POST',
+                      body: JSON.stringify({ role: nextRole }),
+                    });
+                    pushToast('success', `Đã đổi vai trò thành ${nextRole.toUpperCase()}`);
+                    await openUserDetail(userDetail.user.id);
+                    if (tab === 'users' || tab === 'ctv_manage') loadTab(tab);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                >
+                  {userDetail.user.role === 'ctv' ? 'Hạ về Thành viên' : 'Nâng lên Cộng tác viên'}
+                </button>
+              </div>
+            )}
+
+            {(userDetail.user.role === 'ctv' ||
+              userDetail.ctvStats.availableCount > 0 ||
+              userDetail.ctvStats.soldCount > 0) && (
+              <div className="space-y-2 p-4 rounded-xl border border-slate-200 dark:border-slate-800">
+                <h4 className="font-nav font-bold text-sm text-emerald-600">DOANH SỐ CỘNG TÁC VIÊN</h4>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div>
+                    <div className="text-slate-400">Acc đang bán</div>
+                    <div className="font-extrabold text-amber-600">{userDetail.ctvStats.availableCount}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">Acc đã bán</div>
+                    <div className="font-extrabold text-sky-600">{userDetail.ctvStats.soldCount}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">Số tiền bán acc</div>
+                    <div className="font-extrabold text-blue-600">
+                      {formatVnd(userDetail.ctvStats.totalSaleRevenue)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400">Số tiền thực nhận</div>
+                    <div className="font-extrabold text-emerald-600">
+                      {formatVnd(userDetail.ctvStats.totalPayout)}
+                    </div>
+                  </div>
+                </div>
+                {userDetail.ctvStats.recentSales.length > 0 && (
+                  <div className="overflow-x-auto pt-2">
+                    <table className="w-full text-[11px] text-left">
+                      <thead className="bg-slate-50 dark:bg-slate-800 uppercase text-slate-500">
+                        <tr>
+                          <th className="px-2 py-1.5">Đơn</th>
+                          <th className="px-2 py-1.5">Sản phẩm</th>
+                          <th className="px-2 py-1.5">Người mua</th>
+                          <th className="px-2 py-1.5">Bán</th>
+                          <th className="px-2 py-1.5">Thực nhận</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {userDetail.ctvStats.recentSales.slice(0, 8).map((s) => (
+                          <tr key={s.id}>
+                            <td className="px-2 py-1.5 font-bold">{s.order_code}</td>
+                            <td className="px-2 py-1.5">{s.product_name}</td>
+                            <td className="px-2 py-1.5 font-bold text-violet-600">{s.buyer_username}</td>
+                            <td className="px-2 py-1.5 font-bold text-blue-600">{formatVnd(s.sale_price)}</td>
+                            <td className="px-2 py-1.5 font-bold text-emerald-600">{formatVnd(s.seller_payout)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <h4 className="font-nav font-bold text-sm">ĐƠN ĐÃ MUA GẦN ĐÂY ({userDetail.orders.length})</h4>
+                <div className="max-h-48 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800">
+                  {userDetail.orders.map((o) => (
+                    <div key={o.id} className="p-2.5 flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-bold">
+                          {o.order_code} • {o.product_name}
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          {new Date(o.created_at).toLocaleString('vi-VN')}
+                        </div>
+                      </div>
+                      <span className="font-bold text-blue-600 shrink-0">{formatVnd(o.price)}</span>
+                    </div>
+                  ))}
+                  {userDetail.orders.length === 0 && (
+                    <div className="p-4 text-center text-slate-400">Chưa có đơn mua.</div>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <h4 className="font-nav font-bold text-sm">LỊCH SỬ NẠP GẦN ĐÂY ({userDetail.deposits.length})</h4>
+                <div className="max-h-48 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800">
+                  {userDetail.deposits.map((d) => (
+                    <div key={d.id} className="p-2.5 flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-bold">
+                          #{d.id} • {d.transfer_code || d.method} ({d.status})
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          {new Date(d.created_at).toLocaleString('vi-VN')}
+                        </div>
+                      </div>
+                      <span className="font-bold text-emerald-600 shrink-0">{formatVnd(d.amount)}</span>
+                    </div>
+                  ))}
+                  {userDetail.deposits.length === 0 && (
+                    <div className="p-4 text-center text-slate-400">Chưa có lịch sử nạp.</div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

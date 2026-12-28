@@ -12,6 +12,20 @@ export async function seedIfEmpty(): Promise<void> {
   await db.query(`ALTER TABLE stock_items ADD COLUMN IF NOT EXISTS check_status TEXT NOT NULL DEFAULT ''`);
   await db.query(`ALTER TABLE stock_items ADD COLUMN IF NOT EXISTS check_message TEXT NOT NULL DEFAULT ''`);
   await db.query(`ALTER TABLE stock_items ADD COLUMN IF NOT EXISTS checked_at TIMESTAMPTZ`);
+  await db.query(`ALTER TABLE stock_items ADD COLUMN IF NOT EXISTS seller_id INTEGER REFERENCES users(id) ON DELETE SET NULL`);
+  await db.query(`ALTER TABLE stock_items ADD COLUMN IF NOT EXISTS seller_price INTEGER NOT NULL DEFAULT 0`);
+  await db.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS seller_id INTEGER REFERENCES users(id) ON DELETE SET NULL`);
+  await db.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS seller_payout INTEGER NOT NULL DEFAULT 0`);
+  await db.query(`
+    DO $$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'users_role_check') THEN
+        ALTER TABLE users DROP CONSTRAINT users_role_check;
+      END IF;
+      ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('member', 'ctv', 'admin'));
+    EXCEPTION WHEN duplicate_object THEN NULL;
+    END $$;
+  `);
   const countRow = await db.queryOne<{ c: string | number }>(`SELECT COUNT(*) AS c FROM groups`);
   if (Number(countRow?.c || 0) > 0) return;
 
