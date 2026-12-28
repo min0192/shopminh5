@@ -358,7 +358,7 @@ export const ProductDetailPage: React.FC = () => {
               Không tìm thấy tài khoản phù hợp hoặc danh mục đã bán hết.
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-start">
               {filteredItems.map((acc, idx) => (
                 <AccountCard key={acc.id} item={acc} productSlug={product.slug} colorSeed={idx} />
               ))}

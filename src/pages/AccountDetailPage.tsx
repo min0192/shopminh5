@@ -275,7 +275,7 @@ export const AccountDetailPage: React.FC = () => {
         </div>
 
         {recommendations.length > 0 ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-start">
             {recommendations.map((rec) => (
               <AccountCard
                 key={rec.id}

@@ -52,6 +52,9 @@ CREATE TABLE IF NOT EXISTS stock_items (
   preview_image TEXT NOT NULL DEFAULT '/art/demo-acc.jpg',
   note TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'available' CHECK(status IN ('available', 'sold')),
+  check_status TEXT NOT NULL DEFAULT '',
+  check_message TEXT NOT NULL DEFAULT '',
+  checked_at TIMESTAMPTZ,
   order_id INTEGER,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

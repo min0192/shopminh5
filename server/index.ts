@@ -110,6 +110,12 @@ async function logAdmin(admin: AuthUser, action: string, target: string, detail:
 
 // ---------------- AUTH ROUTES ----------------
 
+function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return proto === 'https';
+}
+
 app.get('/api/auth/csrf', (req: Request, res: Response) => {
   let token = req.cookies?.csrf_token as string | undefined;
   if (!token) {
@@ -117,6 +123,7 @@ app.get('/api/auth/csrf', (req: Request, res: Response) => {
     res.cookie('csrf_token', token, {
       httpOnly: false,
       sameSite: 'lax',
+      secure: isHttpsRequest(req),
       path: '/',
     });
   }
@@ -195,6 +202,7 @@ app.post('/api/auth/register', async (req: Request, res: Response) => {
   res.cookie('shop_session', token, {
     httpOnly: true,
     sameSite: 'lax',
+    secure: isHttpsRequest(req),
     maxAge: 7 * 24 * 3600 * 1000,
     path: '/',
   });
@@ -232,6 +240,7 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
   res.cookie('shop_session', token, {
     httpOnly: true,
     sameSite: 'lax',
+    secure: isHttpsRequest(req),
     maxAge,
     path: '/',
   });
@@ -301,8 +310,8 @@ app.post('/api/auth/forgot-password', async (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/auth/logout', (_req: Request, res: Response) => {
-  res.clearCookie('shop_session', { path: '/' });
+app.post('/api/auth/logout', (req: Request, res: Response) => {
+  res.clearCookie('shop_session', { path: '/', sameSite: 'lax', secure: isHttpsRequest(req) });
   res.json({ ok: true });
 });
 
@@ -1610,15 +1619,22 @@ app.post('/api/admin/stock/bulk', requireAdmin, async (req: Request, res: Respon
 app.put('/api/admin/stock/:id', requireAdmin, async (req: Request, res: Response) => {
   const { credentials, previewImage, accountType, price, note } = req.body ?? {};
   const id = Number(req.params.id);
-  const existing = await db.queryOne<{ status: string }>(`SELECT status FROM stock_items WHERE id = $1`, [id]);
+  const existing = await db.queryOne<{ status: string; data_enc: string }>(
+    `SELECT status, data_enc FROM stock_items WHERE id = $1`,
+    [id]
+  );
   if (!existing) return res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
   if (existing.status === 'sold') {
     return res.status(400).json({ error: 'Không thể sửa tài khoản đã bán.' });
   }
+  const cleanCreds = String(credentials).trim();
+  const credsChanged = decryptSensitive(existing.data_enc) !== cleanCreds;
   await db.query(
-    `UPDATE stock_items SET data_enc = $1, preview_image = $2, account_type = $3, price = $4, note = $5 WHERE id = $6`,
+    credsChanged
+      ? `UPDATE stock_items SET data_enc = $1, preview_image = $2, account_type = $3, price = $4, note = $5, check_status = '', check_message = '', checked_at = NULL WHERE id = $6`
+      : `UPDATE stock_items SET data_enc = $1, preview_image = $2, account_type = $3, price = $4, note = $5 WHERE id = $6`,
     [
-      encryptSensitive(String(credentials).trim()),
+      encryptSensitive(cleanCreds),
       String(previewImage || '/art/demo-acc.jpg'),
       String(accountType || 'log'),
       Number(price) || 0,
@@ -1628,6 +1644,131 @@ app.put('/api/admin/stock/:id', requireAdmin, async (req: Request, res: Response
   );
   await logAdmin(req.user!, 'UPDATE_STOCK_ACC', `#${id}`, `Cập nhật acc loại ${accountType}, giá ${price}`);
   res.json({ ok: true });
+});
+
+// Check nhanh 1 tài khoản trong kho (chế độ FAST Gateway 1001/1003, Direct không proxy)
+app.post('/api/admin/stock/:id/check', requireAdmin, async (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  const row = await db.queryOne<{ id: number; item_code: string; data_enc: string; status: string }>(
+    `SELECT id, item_code, data_enc, status FROM stock_items WHERE id = $1`,
+    [id]
+  );
+  if (!row) return res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
+  if (row.status === 'sold') {
+    return res.status(400).json({ error: 'Không thể check tài khoản đã bán.' });
+  }
+
+  const credentials = decryptSensitive(row.data_enc);
+  const { checkGarenaAccountFast } = await import('./fastChecker.ts');
+  const result = await checkGarenaAccountFast(credentials, 12000);
+
+  await db.query(
+    `UPDATE stock_items SET check_status = $1, check_message = $2, checked_at = NOW() WHERE id = $3`,
+    [result.status, result.message, row.id]
+  );
+  await logAdmin(req.user!, 'FAST_CHECK_STOCK', `#${row.item_code}`, `${result.status}: ${result.message}`);
+
+  res.json({
+    ok: true,
+    id: row.id,
+    itemCode: row.item_code,
+    check_status: result.status,
+    check_message: result.message,
+    checked_at: new Date().toISOString(),
+    result,
+  });
+});
+
+// Check nhanh hàng loạt tài khoản trong kho (tuần tự 1 luồng + delay, tự ngắt nếu dính 105/159)
+app.post('/api/admin/stock/check-batch', requireAdmin, async (req: Request, res: Response) => {
+  const { productId = 0, ids, limit = 10, delayMs = 900 } = req.body ?? {};
+  const maxBatch = Math.min(Math.max(Number(limit) || 10, 1), 20);
+  const waitMs = Math.min(Math.max(Number(delayMs) || 900, 500), 3000);
+
+  let rows: Array<{ id: number; item_code: string; data_enc: string }>;
+  if (Array.isArray(ids) && ids.length > 0) {
+    const cleanIds = ids.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0).slice(0, 20);
+    if (!cleanIds.length) return res.status(400).json({ error: 'Danh sách ID không hợp lệ.' });
+    const resRows = await db.query<{ id: number; item_code: string; data_enc: string }>(
+      `SELECT id, item_code, data_enc FROM stock_items WHERE status = 'available' AND id = ANY($1::int[]) ORDER BY id DESC`,
+      [cleanIds]
+    );
+    rows = resRows.rows;
+  } else {
+    const pid = Number(productId) || 0;
+    const resRows = await db.query<{ id: number; item_code: string; data_enc: string }>(
+      pid > 0
+        ? `SELECT id, item_code, data_enc FROM stock_items WHERE status = 'available' AND product_id = $1 ORDER BY id DESC LIMIT $2`
+        : `SELECT id, item_code, data_enc FROM stock_items WHERE status = 'available' ORDER BY id DESC LIMIT $1`,
+      pid > 0 ? [pid, maxBatch] : [maxBatch]
+    );
+    rows = resRows.rows;
+  }
+
+  if (!rows.length) {
+    return res.status(400).json({ error: 'Không có tài khoản khả dụng nào để check.' });
+  }
+
+  const { checkGarenaAccountFast } = await import('./fastChecker.ts');
+  const results: Array<{
+    id: number;
+    itemCode: string;
+    check_status: string;
+    check_message: string;
+    elapsedMs: number;
+    rateLimited: boolean;
+  }> = [];
+
+  let stoppedEarly = false;
+  let stopReason = '';
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const credentials = decryptSensitive(row.data_enc);
+    const result = await checkGarenaAccountFast(credentials, 12000);
+
+    await db.query(
+      `UPDATE stock_items SET check_status = $1, check_message = $2, checked_at = NOW() WHERE id = $3`,
+      [result.status, result.message, row.id]
+    );
+
+    results.push({
+      id: row.id,
+      itemCode: row.item_code,
+      check_status: result.status,
+      check_message: result.message,
+      elapsedMs: result.elapsedMs,
+      rateLimited: result.rateLimited,
+    });
+
+    if (result.rateLimited) {
+      stoppedEarly = true;
+      stopReason = result.message;
+      break;
+    }
+
+    if (i < rows.length - 1) {
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
+  }
+
+  const liveCount = results.filter((r) => r.check_status === 'LIVE').length;
+  await logAdmin(
+    req.user!,
+    'FAST_CHECK_BATCH',
+    `product:${Number(productId) || 0}`,
+    `Check ${results.length}/${rows.length} acc (LIVE: ${liveCount})${stoppedEarly ? ' [DỪNG SỚM 105/159]' : ''}`
+  );
+
+  res.json({
+    ok: true,
+    checkedCount: results.length,
+    totalSelected: rows.length,
+    liveCount,
+    stoppedEarly,
+    stopReason,
+    results,
+  });
 });
 
 app.delete('/api/admin/stock/:id', requireAdmin, async (req: Request, res: Response) => {

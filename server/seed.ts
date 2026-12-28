@@ -1,5 +1,4 @@
 import { db } from './db.ts';
-import { hashPassword } from './security.ts';
 
 async function upsertSetting(key: string, value: string): Promise<void> {
   await db.query(
@@ -10,7 +9,10 @@ async function upsertSetting(key: string, value: string): Promise<void> {
 
 export async function seedIfEmpty(): Promise<void> {
   await db.init();
-  const countRow = await db.queryOne<{ c: string | number }>(`SELECT COUNT(*) AS c FROM users`);
+  await db.query(`ALTER TABLE stock_items ADD COLUMN IF NOT EXISTS check_status TEXT NOT NULL DEFAULT ''`);
+  await db.query(`ALTER TABLE stock_items ADD COLUMN IF NOT EXISTS check_message TEXT NOT NULL DEFAULT ''`);
+  await db.query(`ALTER TABLE stock_items ADD COLUMN IF NOT EXISTS checked_at TIMESTAMPTZ`);
+  const countRow = await db.queryOne<{ c: string | number }>(`SELECT COUNT(*) AS c FROM groups`);
   if (Number(countRow?.c || 0) > 0) return;
 
   const defaultSettings: Record<string, string> = {
@@ -79,17 +81,6 @@ export async function seedIfEmpty(): Promise<void> {
   for (const [k, v] of Object.entries(defaultSettings)) {
     await upsertSetting(k, v);
   }
-
-  const adminPassword = process.env.INITIAL_ADMIN_PASSWORD || '@Tuanminhfpt02';
-  await db.query(
-    `INSERT INTO users (username, email, password_hash, balance, commission_balance, role, ref_code, referred_by, status)
-     VALUES ($1, $2, $3, 0, 0, 'admin', 'MINHVIP', NULL, 'active')`,
-    [
-      process.env.INITIAL_ADMIN_USERNAME || 'minhvip121',
-      process.env.INITIAL_ADMIN_EMAIL || 'minh11992200@gmail.com',
-      hashPassword(adminPassword),
-    ]
-  );
 
   const g1 = (await db.queryOne<{ id: number }>(`INSERT INTO groups (name, has_search, sort) VALUES ($1, $2, $3) RETURNING id`, [
     'Acc Liên Quân LOG',

@@ -52,8 +52,8 @@ export const AccountCard: React.FC<{
         <LazyImage
           src={item.preview_image || '/art/demo-acc.jpg'}
           alt={item.label}
-          fit="contain"
-          className="aspect-[3/2] w-full !bg-slate-950 group-hover:scale-[1.02] transition-transform duration-300"
+          fit="auto"
+          className="w-full group-hover:scale-[1.02] transition-transform duration-300"
         />
         <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-slate-950/80 text-amber-300 text-[10px] font-bold uppercase tracking-wider">
           {ACCOUNT_TYPE_LABELS[item.account_type] || item.account_type}

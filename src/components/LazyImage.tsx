@@ -10,12 +10,17 @@ export const LazyImage: React.FC<{
   src: string;
   alt: string;
   className?: string;
-  fit?: 'cover' | 'contain';
+  fit?: 'cover' | 'contain' | 'auto';
 }> = ({ src, alt, className = '', fit = 'cover' }) => {
   const [loaded, setLoaded] = useState(false);
+  const isAuto = fit === 'auto';
 
   return (
-    <div className={`relative overflow-hidden bg-slate-100 dark:bg-slate-900 ${className}`}>
+    <div
+      className={`relative overflow-hidden ${
+        isAuto ? (loaded ? '' : 'min-h-[140px] bg-slate-100 dark:bg-slate-900') : 'bg-slate-100 dark:bg-slate-900'
+      } ${className}`}
+    >
       {!loaded && (
         <div className="absolute inset-0 flex items-center justify-center">
           <div className="img-spinner" aria-label="Đang tải ảnh">
@@ -37,8 +42,12 @@ export const LazyImage: React.FC<{
         alt={alt}
         loading="lazy"
         onLoad={() => setLoaded(true)}
-        className={`w-full h-full ${fit === 'contain' ? 'object-contain' : 'object-cover'} transition-all duration-500 ${
-          loaded ? 'opacity-100 scale-100' : 'opacity-0 scale-105'
+        className={`${
+          isAuto
+            ? 'w-full h-auto block'
+            : `w-full h-full ${fit === 'contain' ? 'object-contain' : 'object-cover'}`
+        } transition-all duration-500 ${
+          loaded ? 'opacity-100 scale-100' : isAuto ? 'opacity-0' : 'opacity-0 scale-105'
         }`}
       />
     </div>

@@ -114,16 +114,27 @@ export const HomePage: React.FC = () => {
             <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
               {settings.popup_content}
             </p>
-            <button
-              type="button"
-              onClick={() => {
-                sessionStorage.setItem('nexus_welcome_ack', '1');
-                setShowWelcomePopup(false);
-              }}
-              className="px-8 py-2.5 rounded-xl border-2 border-[var(--primary-color)] text-[var(--primary-color)] hover:bg-[var(--primary-color)] hover:text-white font-bold text-sm transition cursor-pointer"
-            >
-              OK, ĐÃ HIỂU
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+              <a
+                href={settings.zalo_link || 'https://zalo.me/0855809219'}
+                target="_blank"
+                rel="noreferrer"
+                className="px-5 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-600 text-white font-bold text-sm inline-flex items-center gap-2 shadow-md transition"
+              >
+                <Headphones className="w-4 h-4" />
+                Liên hệ Zalo ({settings.zalo_number || '0855809219'})
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  sessionStorage.setItem('nexus_welcome_ack', '1');
+                  setShowWelcomePopup(false);
+                }}
+                className="px-6 py-2.5 rounded-xl border-2 border-[var(--primary-color)] text-[var(--primary-color)] hover:bg-[var(--primary-color)] hover:text-white font-bold text-sm transition cursor-pointer"
+              >
+                OK, ĐÃ HIỂU
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -29,6 +29,8 @@ import {
   Upload,
   BarChart3,
   Image as ImageIcon,
+  Zap,
+  Loader2,
 } from 'lucide-react';
 import { apiFetch, formatVnd } from '../lib/api';
 import { useApp } from '../context/AppContext';
@@ -144,10 +146,15 @@ export const AdminPage: React.FC = () => {
       preview_image: string;
       note: string;
       status: string;
+      check_status?: string;
+      check_message?: string;
+      checked_at?: string | null;
       data_plain: string;
       created_at: string;
     }>
   >([]);
+  const [checkingStockIds, setCheckingStockIds] = useState<Record<number, boolean>>({});
+  const [batchChecking, setBatchChecking] = useState(false);
   const [singleAcc, setSingleAcc] = useState({
     credentials: '',
     previewImage: '/art/demo-acc.jpg',
@@ -1261,17 +1268,63 @@ export const AdminPage: React.FC = () => {
                       </button>
                     ))}
                   </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setSelectedProdId(0);
-                      const s = await apiFetch<{ items: typeof stockItems }>('/api/admin/stock/0');
-                      setStockItems(s.items);
-                    }}
-                    className="text-xs font-bold text-blue-600 hover:underline cursor-pointer"
-                  >
-                    Xem toàn bộ kho ({stockItems.length})
-                  </button>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      disabled={batchChecking || displayedStock.filter((s) => s.status === 'available').length === 0}
+                      onClick={async () => {
+                        const targetIds = displayedStock
+                          .filter((s) => s.status === 'available')
+                          .slice(0, 10)
+                          .map((s) => s.id);
+                        if (!targetIds.length) return;
+                        setBatchChecking(true);
+                        try {
+                          const res = await apiFetch<{
+                            checkedCount: number;
+                            totalSelected: number;
+                            liveCount: number;
+                            stoppedEarly: boolean;
+                            stopReason: string;
+                          }>('/api/admin/stock/check-batch', {
+                            method: 'POST',
+                            body: JSON.stringify({ ids: targetIds, delayMs: 900 }),
+                          });
+                          if (res.stoppedEarly) {
+                            pushToast(
+                              'info',
+                              `Đã dừng sớm (${res.checkedCount}/${res.totalSelected} acc): ${res.stopReason}`
+                            );
+                          } else {
+                            pushToast(
+                              'success',
+                              `Check nhanh xong ${res.checkedCount} acc (LIVE: ${res.liveCount})`
+                            );
+                          }
+                          const s = await apiFetch<{ items: typeof stockItems }>(`/api/admin/stock/${selectedProdId}`);
+                          setStockItems(s.items);
+                        } finally {
+                          setBatchChecking(false);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      title="Check nhanh Gateway 1001/1003 (Direct không proxy, chạy tuần tự tối đa 10 acc/lần)"
+                    >
+                      {batchChecking ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
+                      {batchChecking ? 'Đang check nhanh...' : 'Check nhanh (tối đa 10 acc)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setSelectedProdId(0);
+                        const s = await apiFetch<{ items: typeof stockItems }>('/api/admin/stock/0');
+                        setStockItems(s.items);
+                      }}
+                      className="text-xs font-bold text-blue-600 hover:underline cursor-pointer"
+                    >
+                      Xem toàn bộ kho ({stockItems.length})
+                    </button>
+                  </div>
                 </div>
 
                 <div className="overflow-x-auto">
@@ -1282,13 +1335,41 @@ export const AdminPage: React.FC = () => {
                         <th className="px-3 py-2.5">Tài khoản|Mật khẩu</th>
                         <th className="px-3 py-2.5">Loại</th>
                         <th className="px-3 py-2.5">Giá</th>
+                        <th className="px-3 py-2.5">Check nhanh (1001/1003)</th>
                         <th className="px-3 py-2.5">Ghi chú</th>
                         <th className="px-3 py-2.5">Trạng thái</th>
                         <th className="px-3 py-2.5">Thao tác</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {displayedStock.map((s) => (
+                      {displayedStock.map((s) => {
+                        const isChecking = Boolean(checkingStockIds[s.id]);
+                        const cs = s.check_status || '';
+                        const checkBadgeCls =
+                          cs === 'LIVE'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : cs === 'INVALID_AUTH' || cs === 'BANNED'
+                            ? 'bg-rose-100 text-rose-700'
+                            : cs === 'NO_PLAYER' || cs === 'RATE_LIMITED'
+                            ? 'bg-amber-100 text-amber-800'
+                            : cs === 'ERROR'
+                            ? 'bg-red-100 text-red-700'
+                            : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400';
+                        const checkLabel =
+                          cs === 'LIVE'
+                            ? 'LIVE'
+                            : cs === 'INVALID_AUTH'
+                            ? 'SAI PASS / DIE'
+                            : cs === 'BANNED'
+                            ? 'BỊ BAN'
+                            : cs === 'NO_PLAYER'
+                            ? 'CHƯA TẠO NV'
+                            : cs === 'RATE_LIMITED'
+                            ? 'CHẶN 105/159'
+                            : cs === 'ERROR'
+                            ? 'LỖI CHECK'
+                            : 'Chưa check';
+                        return (
                         <tr key={s.id}>
                           <td className="px-3 py-2.5 flex items-center gap-2">
                             <img
@@ -1306,7 +1387,17 @@ export const AdminPage: React.FC = () => {
                           </td>
                           <td className="px-3 py-2.5 uppercase font-bold">{s.account_type}</td>
                           <td className="px-3 py-2.5 font-bold text-blue-600">{formatVnd(s.price)}</td>
-                          <td className="px-3 py-2.5 max-w-[200px] truncate" title={s.note}>
+                          <td className="px-3 py-2.5 max-w-[220px]">
+                            <span className={`inline-block px-2 py-0.5 rounded-full font-bold text-[10px] ${checkBadgeCls}`}>
+                              {checkLabel}
+                            </span>
+                            {s.check_message && (
+                              <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5" title={s.check_message}>
+                                {s.check_message}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 max-w-[180px] truncate" title={s.note}>
                             {s.note}
                           </td>
                           <td className="px-3 py-2.5">
@@ -1323,6 +1414,50 @@ export const AdminPage: React.FC = () => {
                           <td className="px-3 py-2.5">
                             {s.status === 'available' && (
                               <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={isChecking || batchChecking}
+                                  onClick={async () => {
+                                    setCheckingStockIds((prev) => ({ ...prev, [s.id]: true }));
+                                    try {
+                                      const res = await apiFetch<{
+                                        check_status: string;
+                                        check_message: string;
+                                        checked_at: string;
+                                      }>(`/api/admin/stock/${s.id}/check`, { method: 'POST' });
+                                      setStockItems((prev) =>
+                                        prev.map((row) =>
+                                          row.id === s.id
+                                            ? {
+                                                ...row,
+                                                check_status: res.check_status,
+                                                check_message: res.check_message,
+                                                checked_at: res.checked_at,
+                                              }
+                                            : row
+                                        )
+                                      );
+                                      pushToast(
+                                        res.check_status === 'LIVE'
+                                          ? 'success'
+                                          : res.check_status === 'INVALID_AUTH' || res.check_status === 'BANNED'
+                                          ? 'error'
+                                          : 'info',
+                                        `#${s.item_code}: ${res.check_message}`
+                                      );
+                                    } finally {
+                                      setCheckingStockIds((prev) => {
+                                        const next = { ...prev };
+                                        delete next[s.id];
+                                        return next;
+                                      });
+                                    }
+                                  }}
+                                  className="text-amber-600 hover:text-amber-700 cursor-pointer disabled:opacity-50"
+                                  title="Check nhanh (Gateway 1001/1003)"
+                                >
+                                  {isChecking ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -1356,7 +1491,8 @@ export const AdminPage: React.FC = () => {
                             )}
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
