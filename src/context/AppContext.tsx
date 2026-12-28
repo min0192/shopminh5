@@ -36,6 +36,7 @@ export interface ToastMessage {
 interface AppContextValue {
   user: User | null;
   settings: Record<string, string>;
+  turnstileSiteKey: string;
   loading: boolean;
   setLoading: (v: boolean) => void;
   refreshAuth: () => Promise<void>;
@@ -68,6 +69,7 @@ const AppContext = createContext<AppContextValue | null>(null);
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [settings, setSettings] = useState<Record<string, string>>({});
+  const [turnstileSiteKey, setTurnstileSiteKey] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [authModal, setAuthModal] = useState<'login' | 'register' | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -99,8 +101,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const refreshSettings = useCallback(async () => {
     try {
-      const res = await apiFetch<{ settings: Record<string, string> }>('/api/store/home');
+      const res = await apiFetch<{ settings: Record<string, string>; turnstileSiteKey?: string }>('/api/store/home');
       setSettings(res.settings);
+      if (typeof res.turnstileSiteKey === 'string') {
+        setTurnstileSiteKey(res.turnstileSiteKey);
+      }
       if (res.settings.shop_name) {
         document.title = `${res.settings.shop_name} - Shop Tài Khoản Game & Túi Mù Tự Động`;
       }
@@ -154,6 +159,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       value={{
         user,
         settings,
+        turnstileSiteKey,
         loading,
         setLoading,
         refreshAuth,

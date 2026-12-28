@@ -3,9 +3,10 @@ import { useNavigate } from 'react-router-dom';
 import { X, Lock, User as UserIcon, Mail, KeyRound, CheckCircle2, AlertCircle } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { apiFetch } from '../lib/api';
+import { TurnstileWidget } from './TurnstileWidget';
 
 export const AuthModal: React.FC = () => {
-  const { authModal, openAuthModal, refreshAuth, pushToast } = useApp();
+  const { authModal, openAuthModal, refreshAuth, pushToast, turnstileSiteKey, themeConfig } = useApp();
   const navigate = useNavigate();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -17,6 +18,8 @@ export const AuthModal: React.FC = () => {
   const [forgotMessage, setForgotMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
   const [usernameCheck, setUsernameCheck] = useState<{
     checking: boolean;
     available?: boolean;
@@ -75,7 +78,7 @@ export const AuthModal: React.FC = () => {
           '/api/auth/login',
           {
             method: 'POST',
-            body: JSON.stringify({ username, password, remember }),
+            body: JSON.stringify({ username, password, remember, turnstileToken }),
           }
         );
         await refreshAuth();
@@ -94,7 +97,7 @@ export const AuthModal: React.FC = () => {
         }
         await apiFetch('/api/auth/register', {
           method: 'POST',
-          body: JSON.stringify({ username, password, email, refCode }),
+          body: JSON.stringify({ username, password, email, refCode, turnstileToken }),
         });
         await refreshAuth();
         pushToast('success', 'Tạo tài khoản thành công!');
@@ -102,6 +105,8 @@ export const AuthModal: React.FC = () => {
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Có lỗi xảy ra.');
+      setTurnstileToken('');
+      setTurnstileResetKey((k) => k + 1);
     } finally {
       setSubmitting(false);
     }
@@ -115,12 +120,16 @@ export const AuthModal: React.FC = () => {
     try {
       const res = await apiFetch<{ ok: boolean; message: string }>('/api/auth/forgot-password', {
         method: 'POST',
-        body: JSON.stringify({ email: forgotEmail }),
+        body: JSON.stringify({ email: forgotEmail, turnstileToken }),
       });
       setForgotMessage(res.message);
       pushToast('success', 'Đã gửi mật khẩu mới về email của bạn!');
+      setTurnstileToken('');
+      setTurnstileResetKey((k) => k + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể gửi email khôi phục.');
+      setTurnstileToken('');
+      setTurnstileResetKey((k) => k + 1);
     } finally {
       setSubmitting(false);
     }
@@ -190,6 +199,14 @@ export const AuthModal: React.FC = () => {
                   Hệ thống sẽ tự động đổi mật khẩu ngẫu nhiên mới và gửi trực tiếp về địa chỉ email này.
                 </p>
               </div>
+
+              <TurnstileWidget
+                siteKey={turnstileSiteKey}
+                action="forgot"
+                theme={themeConfig.theme === 'dark' ? 'dark' : 'light'}
+                resetKey={turnstileResetKey}
+                onTokenChange={setTurnstileToken}
+              />
 
               <button
                 type="submit"
@@ -328,6 +345,14 @@ export const AuthModal: React.FC = () => {
                   </button>
                 </div>
               )}
+
+              <TurnstileWidget
+                siteKey={turnstileSiteKey}
+                action={isLogin ? 'login' : 'register'}
+                theme={themeConfig.theme === 'dark' ? 'dark' : 'light'}
+                resetKey={turnstileResetKey}
+                onTokenChange={setTurnstileToken}
+              />
 
               <button
                 type="submit"

@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, formatVnd } from '../lib/api';
 import { useApp } from '../context/AppContext';
+import { TurnstileWidget } from '../components/TurnstileWidget';
 
 type AdminTab =
   | 'overview'
@@ -66,7 +67,7 @@ const TABS: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
 ];
 
 export const AdminPage: React.FC = () => {
-  const { user, refreshAuth, pushToast, refreshSettings, themeConfig, updateThemeConfig, logout } = useApp();
+  const { user, refreshAuth, pushToast, refreshSettings, themeConfig, updateThemeConfig, logout, turnstileSiteKey } = useApp();
   const navigate = useNavigate();
 
   const [tab, setTab] = useState<AdminTab>('overview');
@@ -77,6 +78,8 @@ export const AdminPage: React.FC = () => {
   const [loginUser, setLoginUser] = useState('');
   const [loginPass, setLoginPass] = useState('');
   const [loginErr, setLoginErr] = useState('');
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
 
   // Overview state
   const [overview, setOverview] = useState<{
@@ -452,7 +455,7 @@ export const AdminPage: React.FC = () => {
               try {
                 const res = await apiFetch<{ user: { role: string } }>('/api/auth/login', {
                   method: 'POST',
-                  body: JSON.stringify({ username: loginUser, password: loginPass }),
+                  body: JSON.stringify({ username: loginUser, password: loginPass, turnstileToken }),
                 });
                 await refreshAuth();
                 if (res.user.role === 'ctv') {
@@ -462,6 +465,8 @@ export const AdminPage: React.FC = () => {
                 }
               } catch (err) {
                 setLoginErr(err instanceof Error ? err.message : 'Đăng nhập thất bại.');
+                setTurnstileToken('');
+                setTurnstileResetKey((k) => k + 1);
               }
             }}
             className="space-y-3.5"
@@ -488,6 +493,13 @@ export const AdminPage: React.FC = () => {
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-blue-500"
               />
             </div>
+            <TurnstileWidget
+              siteKey={turnstileSiteKey}
+              action="login"
+              theme="dark"
+              resetKey={turnstileResetKey}
+              onTokenChange={setTurnstileToken}
+            />
             <button
               type="submit"
               className="w-full py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 font-bold text-sm shadow-lg hover:brightness-110 cursor-pointer"

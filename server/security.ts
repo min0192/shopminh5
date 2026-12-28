@@ -102,8 +102,24 @@ export function slugify(input: string): string {
 
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
 
+function pruneExpiredRateLimits(now: number): void {
+  for (const [k, v] of loginAttempts.entries()) {
+    if (now > v.resetAt) loginAttempts.delete(k);
+  }
+}
+
+const rateLimitCleanupTimer = setInterval(() => {
+  pruneExpiredRateLimits(Date.now());
+}, 10 * 60 * 1000);
+if (typeof rateLimitCleanupTimer.unref === 'function') {
+  rateLimitCleanupTimer.unref();
+}
+
 export function checkRateLimit(key: string, maxAttempts = 8, windowMs = 5 * 60 * 1000): { allowed: boolean; retryAfterSec: number } {
   const now = Date.now();
+  if (loginAttempts.size > 500) {
+    pruneExpiredRateLimits(now);
+  }
   const entry = loginAttempts.get(key);
   if (!entry || now > entry.resetAt) {
     loginAttempts.set(key, { count: 1, resetAt: now + windowMs });

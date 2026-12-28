@@ -40,8 +40,68 @@ declare global {
 const app = express();
 app.set('trust proxy', true);
 
-app.use(express.json({ limit: '10mb' }));
+app.use(['/api/admin/upload', '/api/ctv/upload'], express.json({ limit: '8mb' }));
+app.use(express.json({ limit: '256kb' }));
 app.use(cookieParser());
+
+function getClientIp(req: Request): string {
+  const raw = String(req.headers['cf-connecting-ip'] || req.ip || 'unknown');
+  return raw.split(',')[0].trim() || 'unknown';
+}
+
+async function verifyTurnstileIfConfigured(
+  req: Request,
+  token: unknown,
+  expectedAction: string
+): Promise<{ ok: boolean; error?: string }> {
+  const secret = process.env.TURNSTILE_SECRET?.trim();
+  if (!secret) {
+    return { ok: true };
+  }
+  if (typeof token !== 'string' || token.length === 0 || token.length > 2048) {
+    return { ok: false, error: 'Vui lòng hoàn tất xác minh bảo mật Turnstile.' };
+  }
+  const expectedHostnames = new Set(
+    (process.env.TURNSTILE_HOSTNAMES ?? '')
+      .split(',')
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean)
+  );
+  try {
+    const resp = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      signal: AbortSignal.timeout(10_000),
+      body: new URLSearchParams({
+        secret,
+        response: token,
+        remoteip: getClientIp(req),
+      }),
+    });
+    if (!resp.ok) {
+      return { ok: false, error: 'Không xác minh được Turnstile. Vui lòng thử lại.' };
+    }
+    const result = (await resp.json()) as {
+      success?: boolean;
+      action?: string;
+      hostname?: string;
+    };
+    const host = String(result.hostname || '').toLowerCase();
+    const isProd = process.env.NODE_ENV === 'production';
+    const isLocalHost = host === 'localhost' || host === '127.0.0.1';
+    const reqHost = String(req.hostname || '').toLowerCase();
+    const hostnameValid =
+      expectedHostnames.size > 0
+        ? expectedHostnames.has(host)
+        : !(isProd && isLocalHost) && (!reqHost || host === reqHost);
+    if (!result.success || result.action !== expectedAction || !hostnameValid) {
+      return { ok: false, error: 'Xác minh Turnstile không hợp lệ hoặc đã hết hạn.' };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Lỗi kết nối xác minh Turnstile. Vui lòng thử lại.' };
+  }
+}
 
 // Attach authenticated user from signed HttpOnly cookie
 app.use(async (req: Request, _res: Response, next: NextFunction) => {
@@ -137,7 +197,10 @@ app.get('/api/auth/csrf', (req: Request, res: Response) => {
       path: '/',
     });
   }
-  res.json({ csrfToken: token });
+  res.json({
+    csrfToken: token,
+    turnstileSiteKey: (process.env.TURNSTILE_SITE_KEY || '').trim(),
+  });
 });
 
 app.get('/api/auth/me', (req: Request, res: Response) => {
@@ -145,6 +208,15 @@ app.get('/api/auth/me', (req: Request, res: Response) => {
 });
 
 app.get('/api/auth/check-username', async (req: Request, res: Response) => {
+  const clientIp = getClientIp(req);
+  const rate = checkRateLimit(`checkuser-ip:${clientIp}`, 40, 60 * 1000);
+  if (!rate.allowed) {
+    return res.status(429).json({
+      valid: false,
+      available: false,
+      error: `Kiểm tra quá nhanh. Thử lại sau ${rate.retryAfterSec} giây.`,
+    });
+  }
   const cleanUser = String(req.query.username || '').trim();
   if (!/^[a-zA-Z0-9_]{4,24}$/.test(cleanUser)) {
     return res.json({ valid: false, available: false, error: 'Tên tài khoản cần 4-24 ký tự (chữ, số, dấu gạch dưới).' });
@@ -158,7 +230,19 @@ app.get('/api/auth/check-username', async (req: Request, res: Response) => {
 });
 
 app.post('/api/auth/register', async (req: Request, res: Response) => {
-  const { username, password, email = '', refCode = '' } = req.body ?? {};
+  const clientIp = getClientIp(req);
+  const regRate = checkRateLimit(`register-ip:${clientIp}`, 5, 60 * 60 * 1000);
+  if (!regRate.allowed) {
+    return res.status(429).json({
+      error: `Bạn đăng ký quá nhiều lần từ IP này. Vui lòng thử lại sau ${regRate.retryAfterSec} giây.`,
+    });
+  }
+
+  const { username, password, email = '', refCode = '', turnstileToken } = req.body ?? {};
+  const tsCheck = await verifyTurnstileIfConfigured(req, turnstileToken, 'register');
+  if (!tsCheck.ok) {
+    return res.status(403).json({ error: tsCheck.error });
+  }
   const cleanUser = String(username || '').trim();
   const cleanPass = String(password || '');
   const cleanEmail = String(email || '').trim().toLowerCase();
@@ -221,15 +305,26 @@ app.post('/api/auth/register', async (req: Request, res: Response) => {
 });
 
 app.post('/api/auth/login', async (req: Request, res: Response) => {
-  const { username, password, remember = true } = req.body ?? {};
+  const { username, password, remember = true, turnstileToken } = req.body ?? {};
   const cleanUser = String(username || '').trim();
-  const clientIp = String(req.headers['cf-connecting-ip'] || req.ip || 'unknown');
+  const clientIp = getClientIp(req);
+  const ipRate = checkRateLimit(`login-ip:${clientIp}`, 20, 5 * 60 * 1000);
+  if (!ipRate.allowed) {
+    return res
+      .status(429)
+      .json({ error: `IP gửi quá nhiều yêu cầu đăng nhập. Vui lòng thử lại sau ${ipRate.retryAfterSec} giây.` });
+  }
   const rateKey = `login:${clientIp}:${cleanUser.toLowerCase()}`;
   const rate = checkRateLimit(rateKey, 8, 5 * 60 * 1000);
   if (!rate.allowed) {
     return res
       .status(429)
       .json({ error: `Quá nhiều lần đăng nhập sai. Vui lòng thử lại sau ${rate.retryAfterSec} giây.` });
+  }
+
+  const tsCheck = await verifyTurnstileIfConfigured(req, turnstileToken, 'login');
+  if (!tsCheck.ok) {
+    return res.status(403).json({ error: tsCheck.error });
   }
 
   const userRow = await db.queryOne<AuthUser & { password_hash: string }>(
@@ -268,12 +363,23 @@ app.post('/api/auth/forgot-password', async (req: Request, res: Response) => {
     return res.status(400).json({ error: 'Vui lòng nhập địa chỉ email hợp lệ.' });
   }
 
-  const clientIp = String(req.headers['cf-connecting-ip'] || req.ip || 'unknown');
+  const clientIp = getClientIp(req);
+  const ipRate = checkRateLimit(`forgot-ip:${clientIp}`, 10, 15 * 60 * 1000);
+  if (!ipRate.allowed) {
+    return res.status(429).json({
+      error: `IP gửi quá nhiều yêu cầu khôi phục mật khẩu. Vui lòng thử lại sau ${ipRate.retryAfterSec} giây.`,
+    });
+  }
   const rate = checkRateLimit(`forgot:${clientIp}:${cleanEmail}`, 5, 10 * 60 * 1000);
   if (!rate.allowed) {
     return res.status(429).json({
       error: `Bạn gửi yêu cầu quá nhanh. Vui lòng thử lại sau ${rate.retryAfterSec} giây.`,
     });
+  }
+
+  const tsCheck = await verifyTurnstileIfConfigured(req, req.body?.turnstileToken, 'forgot');
+  if (!tsCheck.ok) {
+    return res.status(403).json({ error: tsCheck.error });
   }
 
   const userRow = await db.queryOne<{ id: number; username: string; email: string; status: string }>(
@@ -564,7 +670,13 @@ app.get('/api/store/home', async (_req: Request, res: Response) => {
   }).filter((g) => g.products.length > 0);
 
   const { bank_webhook_token: _secretWebhookToken, ...publicSettings } = settings;
-  res.json({ settings: publicSettings, topDeposits, recentPurchases, groups });
+  res.json({
+    settings: publicSettings,
+    topDeposits,
+    recentPurchases,
+    groups,
+    turnstileSiteKey: (process.env.TURNSTILE_SITE_KEY || '').trim(),
+  });
 });
 
 app.get('/api/store/products/:slug', async (req: Request, res: Response) => {
@@ -690,6 +802,12 @@ app.get('/api/store/news/:idOrSlug', async (req: Request, res: Response) => {
 // ---------------- MEMBER ROUTES ----------------
 
 app.post('/api/user/purchase', requireAuth, async (req: Request, res: Response) => {
+  const purchaseRate = checkRateLimit(`purchase-user:${req.user!.id}`, 15, 60 * 1000);
+  if (!purchaseRate.allowed) {
+    return res.status(429).json({
+      error: `Bạn thao tác mua hàng quá nhanh. Vui lòng đợi ${purchaseRate.retryAfterSec} giây.`,
+    });
+  }
   const { productId, stockItemId = null, targetInfo = '', quantity = 1 } = req.body ?? {};
   const qty = Math.max(1, Math.min(20, Number(quantity) || 1));
   const settings = await getAllSettings();
@@ -1003,6 +1121,12 @@ app.get('/api/user/deposits/active-qr', requireAuth, async (req: Request, res: R
 });
 
 app.post('/api/user/deposits/bank-qr', requireAuth, async (req: Request, res: Response) => {
+  const qrRate = checkRateLimit(`qr-user:${req.user!.id}`, 6, 10 * 60 * 1000);
+  if (!qrRate.allowed) {
+    return res.status(429).json({
+      error: `Bạn tạo mã QR quá liên tục. Vui lòng thử lại sau ${qrRate.retryAfterSec} giây.`,
+    });
+  }
   const numAmount = Math.round(Number(req.body?.amount || 0));
   const settings = await getAllSettings();
   const minVnd = Number(settings.min_deposit_vnd || 10000);
@@ -1672,8 +1796,40 @@ app.put('/api/admin/stock/:id', requireAdmin, async (req: Request, res: Response
   res.json({ ok: true });
 });
 
+// Global serialized queue + random jitter (1.5s - 2.7s) for Garena TCP FAST check without proxy
+let fastCheckQueueTail: Promise<void> = Promise.resolve();
+let lastFastCheckFinishedAt = 0;
+
+function enqueueFastCheckTask<T>(task: () => Promise<T>, minDelayMs = 1500): Promise<T> {
+  const run = async (): Promise<T> => {
+    const jitter = Math.floor(Math.random() * 1200);
+    const gap = Math.max(minDelayMs, 1200) + jitter;
+    const wait = lastFastCheckFinishedAt > 0 ? lastFastCheckFinishedAt + gap - Date.now() : 0;
+    if (wait > 0) {
+      await new Promise((r) => setTimeout(r, wait));
+    }
+    try {
+      return await task();
+    } finally {
+      lastFastCheckFinishedAt = Date.now();
+    }
+  };
+  const next = fastCheckQueueTail.then(run, run);
+  fastCheckQueueTail = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
 // Check nhanh 1 tài khoản trong kho (chế độ FAST Gateway 1001/1003, Direct không proxy)
 app.post('/api/admin/stock/:id/check', requireAdmin, async (req: Request, res: Response) => {
+  const checkRate = checkRateLimit(`fastcheck-user:${req.user!.id}`, 20, 60 * 1000);
+  if (!checkRate.allowed) {
+    return res.status(429).json({
+      error: `Bạn check nhanh quá liên tục. Vui lòng đợi ${checkRate.retryAfterSec} giây để tránh bị khóa IP.`,
+    });
+  }
   const id = Number(req.params.id);
   const row = await db.queryOne<{ id: number; item_code: string; data_enc: string; status: string }>(
     `SELECT id, item_code, data_enc, status FROM stock_items WHERE id = $1`,
@@ -1686,7 +1842,7 @@ app.post('/api/admin/stock/:id/check', requireAdmin, async (req: Request, res: R
 
   const credentials = decryptSensitive(row.data_enc);
   const { checkGarenaAccountFast } = await import('./fastChecker.ts');
-  const result = await checkGarenaAccountFast(credentials, 12000);
+  const result = await enqueueFastCheckTask(() => checkGarenaAccountFast(credentials, 12000), 1200);
 
   await db.query(
     `UPDATE stock_items SET check_status = $1, check_message = $2, checked_at = NOW() WHERE id = $3`,
@@ -1705,9 +1861,71 @@ app.post('/api/admin/stock/:id/check', requireAdmin, async (req: Request, res: R
   });
 });
 
-// Check nhanh hàng loạt tài khoản trong kho (tuần tự 1 luồng + delay, tự ngắt nếu dính 105/159)
+async function runBatchFastCheck(
+  rows: Array<{ id: number; item_code: string; data_enc: string }>,
+  waitMs: number
+) {
+  const { checkGarenaAccountFast } = await import('./fastChecker.ts');
+  const results: Array<{
+    id: number;
+    itemCode: string;
+    check_status: string;
+    check_message: string;
+    elapsedMs: number;
+    rateLimited: boolean;
+  }> = [];
+
+  let stoppedEarly = false;
+  let stopReason = '';
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const credentials = decryptSensitive(row.data_enc);
+    const result = await enqueueFastCheckTask(
+      () => checkGarenaAccountFast(credentials, 12000),
+      Math.max(waitMs, 1500)
+    );
+
+    await db.query(
+      `UPDATE stock_items SET check_status = $1, check_message = $2, checked_at = NOW() WHERE id = $3`,
+      [result.status, result.message, row.id]
+    );
+
+    results.push({
+      id: row.id,
+      itemCode: row.item_code,
+      check_status: result.status,
+      check_message: result.message,
+      elapsedMs: result.elapsedMs,
+      rateLimited: result.rateLimited,
+    });
+
+    if (result.rateLimited) {
+      stoppedEarly = true;
+      stopReason = result.message;
+      break;
+    }
+  }
+
+  return {
+    checkedCount: results.length,
+    totalSelected: rows.length,
+    liveCount: results.filter((r) => r.check_status === 'LIVE').length,
+    stoppedEarly,
+    stopReason,
+    results,
+  };
+}
+
+// Check nhanh hàng loạt tài khoản trong kho (tuần tự 1 luồng qua hàng đợi + jitter, tự ngắt nếu dính 105/159)
 app.post('/api/admin/stock/check-batch', requireAdmin, async (req: Request, res: Response) => {
-  const { productId = 0, ids, limit = 10, delayMs = 900 } = req.body ?? {};
+  const batchRate = checkRateLimit(`fastcheck-batch-user:${req.user!.id}`, 4, 60 * 1000);
+  if (!batchRate.allowed) {
+    return res.status(429).json({
+      error: `Bạn chạy check hàng loạt quá nhanh. Vui lòng đợi ${batchRate.retryAfterSec} giây.`,
+    });
+  }
+  const { productId = 0, ids, limit = 10, delayMs = 1500 } = req.body ?? {};
   const maxBatch = Math.min(Math.max(Number(limit) || 10, 1), 20);
   const waitMs = Math.min(Math.max(Number(delayMs) || 900, 500), 3000);
 
@@ -1735,66 +1953,15 @@ app.post('/api/admin/stock/check-batch', requireAdmin, async (req: Request, res:
     return res.status(400).json({ error: 'Không có tài khoản khả dụng nào để check.' });
   }
 
-  const { checkGarenaAccountFast } = await import('./fastChecker.ts');
-  const results: Array<{
-    id: number;
-    itemCode: string;
-    check_status: string;
-    check_message: string;
-    elapsedMs: number;
-    rateLimited: boolean;
-  }> = [];
-
-  let stoppedEarly = false;
-  let stopReason = '';
-
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
-    const credentials = decryptSensitive(row.data_enc);
-    const result = await checkGarenaAccountFast(credentials, 12000);
-
-    await db.query(
-      `UPDATE stock_items SET check_status = $1, check_message = $2, checked_at = NOW() WHERE id = $3`,
-      [result.status, result.message, row.id]
-    );
-
-    results.push({
-      id: row.id,
-      itemCode: row.item_code,
-      check_status: result.status,
-      check_message: result.message,
-      elapsedMs: result.elapsedMs,
-      rateLimited: result.rateLimited,
-    });
-
-    if (result.rateLimited) {
-      stoppedEarly = true;
-      stopReason = result.message;
-      break;
-    }
-
-    if (i < rows.length - 1) {
-      await new Promise((r) => setTimeout(r, waitMs));
-    }
-  }
-
-  const liveCount = results.filter((r) => r.check_status === 'LIVE').length;
+  const batchOut = await runBatchFastCheck(rows, waitMs);
   await logAdmin(
     req.user!,
     'FAST_CHECK_BATCH',
     `product:${Number(productId) || 0}`,
-    `Check ${results.length}/${rows.length} acc (LIVE: ${liveCount})${stoppedEarly ? ' [DỪNG SỚM 105/159]' : ''}`
+    `Check ${batchOut.checkedCount}/${batchOut.totalSelected} acc (LIVE: ${batchOut.liveCount})${batchOut.stoppedEarly ? ' [DỪNG SỚM 105/159]' : ''}`
   );
 
-  res.json({
-    ok: true,
-    checkedCount: results.length,
-    totalSelected: rows.length,
-    liveCount,
-    stoppedEarly,
-    stopReason,
-    results,
-  });
+  res.json({ ok: true, ...batchOut });
 });
 
 app.delete('/api/admin/stock/:id', requireAdmin, async (req: Request, res: Response) => {
@@ -2692,7 +2859,53 @@ app.delete('/api/ctv/stock/:id', requireCtv, async (req: Request, res: Response)
   res.json({ ok: true });
 });
 
+app.post('/api/ctv/stock/check-batch', requireCtv, async (req: Request, res: Response) => {
+  const batchRate = checkRateLimit(`fastcheck-batch-user:${req.user!.id}`, 4, 60 * 1000);
+  if (!batchRate.allowed) {
+    return res.status(429).json({
+      error: `Bạn chạy check hàng loạt quá nhanh. Vui lòng đợi ${batchRate.retryAfterSec} giây.`,
+    });
+  }
+  const { ids, limit = 10, delayMs = 1500 } = req.body ?? {};
+  const maxBatch = Math.min(Math.max(Number(limit) || 10, 1), 20);
+  const waitMs = Math.min(Math.max(Number(delayMs) || 900, 500), 3000);
+
+  let rows: Array<{ id: number; item_code: string; data_enc: string }>;
+  if (Array.isArray(ids) && ids.length > 0) {
+    const cleanIds = ids.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0).slice(0, 20);
+    if (!cleanIds.length) return res.status(400).json({ error: 'Danh sách ID không hợp lệ.' });
+    const resRows = await db.query<{ id: number; item_code: string; data_enc: string }>(
+      `SELECT id, item_code, data_enc FROM stock_items
+       WHERE seller_id = $1 AND status = 'available' AND id = ANY($2::int[])
+       ORDER BY id DESC`,
+      [req.user!.id, cleanIds]
+    );
+    rows = resRows.rows;
+  } else {
+    const resRows = await db.query<{ id: number; item_code: string; data_enc: string }>(
+      `SELECT id, item_code, data_enc FROM stock_items
+       WHERE seller_id = $1 AND status = 'available'
+       ORDER BY id DESC LIMIT $2`,
+      [req.user!.id, maxBatch]
+    );
+    rows = resRows.rows;
+  }
+
+  if (!rows.length) {
+    return res.status(400).json({ error: 'Không có tài khoản khả dụng nào thuộc kho của bạn để check.' });
+  }
+
+  const batchOut = await runBatchFastCheck(rows, waitMs);
+  res.json({ ok: true, ...batchOut });
+});
+
 app.post('/api/ctv/stock/:id/check', requireCtv, async (req: Request, res: Response) => {
+  const checkRate = checkRateLimit(`fastcheck-user:${req.user!.id}`, 20, 60 * 1000);
+  if (!checkRate.allowed) {
+    return res.status(429).json({
+      error: `Bạn check nhanh quá liên tục. Vui lòng đợi ${checkRate.retryAfterSec} giây.`,
+    });
+  }
   const id = Number(req.params.id);
   const row = await db.queryOne<{ id: number; item_code: string; data_enc: string; status: string; seller_id: number | null }>(
     `SELECT id, item_code, data_enc, status, seller_id FROM stock_items WHERE id = $1`,
@@ -2707,7 +2920,7 @@ app.post('/api/ctv/stock/:id/check', requireCtv, async (req: Request, res: Respo
 
   const credentials = decryptSensitive(row.data_enc);
   const { checkGarenaAccountFast } = await import('./fastChecker.ts');
-  const result = await checkGarenaAccountFast(credentials, 12000);
+  const result = await enqueueFastCheckTask(() => checkGarenaAccountFast(credentials, 12000), 1200);
 
   await db.query(
     `UPDATE stock_items SET check_status = $1, check_message = $2, checked_at = NOW() WHERE id = $3`,
