@@ -38,6 +38,8 @@ import {
 import { apiFetch, formatVnd } from '../lib/api';
 import { useApp } from '../context/AppContext';
 import { TurnstileWidget } from '../components/TurnstileWidget';
+import { Pagination } from '../components/Pagination';
+import { StockDetailModal, type StockDetailItem } from '../components/StockDetailModal';
 
 type AdminTab =
   | 'overview'
@@ -142,28 +144,13 @@ export const AdminPage: React.FC = () => {
   // Stock state (5 fields: tài khoản|mật khẩu, ảnh, loại [reg, log, tui_mu], giá, Ghi chú)
   const [selectedProdId, setSelectedProdId] = useState<number>(0);
   const [stockFilterType, setStockFilterType] = useState<string>('');
-  const [stockItems, setStockItems] = useState<
-    Array<{
-      id: number;
-      item_code: string;
-      product_name?: string;
-      account_type: 'reg' | 'log' | 'tui_mu';
-      label: string;
-      rank_info: string;
-      price: number;
-      preview_image: string;
-      note: string;
-      status: string;
-      check_status?: string;
-      check_message?: string;
-      checked_at?: string | null;
-      seller_id?: number | null;
-      seller_username?: string | null;
-      seller_price?: number;
-      data_plain: string;
-      created_at: string;
-    }>
-  >([]);
+  const [stockCheckFilter, setStockCheckFilter] = useState<string>('');
+  const [stockSearch, setStockSearch] = useState<string>('');
+  const [stockPage, setStockPage] = useState<number>(1);
+  const [stockTotal, setStockTotal] = useState<number>(0);
+  const [stockTotalPages, setStockTotalPages] = useState<number>(1);
+  const [stockItems, setStockItems] = useState<StockDetailItem[]>([]);
+  const [viewingStock, setViewingStock] = useState<StockDetailItem | null>(null);
   const [checkingStockIds, setCheckingStockIds] = useState<Record<number, boolean>>({});
   const [batchChecking, setBatchChecking] = useState(false);
   const [singleAcc, setSingleAcc] = useState({
@@ -355,6 +342,38 @@ export const AdminPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, user]);
 
+  async function fetchAdminStock(opts?: {
+    productId?: number;
+    page?: number;
+    accountType?: string;
+    checkStatus?: string;
+    q?: string;
+  }) {
+    const pid = opts?.productId !== undefined ? opts.productId : selectedProdId;
+    const page = opts?.page !== undefined ? opts.page : stockPage;
+    const accountType = opts?.accountType !== undefined ? opts.accountType : stockFilterType;
+    const checkStatus = opts?.checkStatus !== undefined ? opts.checkStatus : stockCheckFilter;
+    const q = opts?.q !== undefined ? opts.q : stockSearch;
+
+    const params = new URLSearchParams();
+    params.set('page', String(page));
+    params.set('limit', '30');
+    if (accountType) params.set('accountType', accountType);
+    if (checkStatus) params.set('checkStatus', checkStatus);
+    if (q.trim()) params.set('q', q.trim());
+
+    const s = await apiFetch<{
+      items: typeof stockItems;
+      total: number;
+      page: number;
+      totalPages: number;
+    }>(`/api/admin/stock/${pid}?${params.toString()}`);
+    setStockItems(s.items);
+    setStockTotal(s.total ?? s.items.length);
+    setStockPage(s.page ?? page);
+    setStockTotalPages(s.totalPages ?? 1);
+  }
+
   async function loadTab(currentTab: AdminTab) {
     try {
       if (currentTab === 'overview') {
@@ -367,9 +386,7 @@ export const AdminPage: React.FC = () => {
           setNewProd((p) => ({ ...p, group_id: res.groups[0].id }));
         }
         if (currentTab === 'stock') {
-          const pid = selectedProdId;
-          const s = await apiFetch<{ items: typeof stockItems }>(`/api/admin/stock/${pid}`);
-          setStockItems(s.items);
+          await fetchAdminStock({ productId: selectedProdId, page: stockPage });
           if (!selectedProdId && res.products[0]) {
             setSelectedProdId(res.products[0].id);
           }
@@ -543,9 +560,7 @@ export const AdminPage: React.FC = () => {
     );
   }
 
-  const displayedStock = stockFilterType
-    ? stockItems.filter((s) => s.account_type === stockFilterType)
-    : stockItems;
+  const displayedStock = stockItems;
 
   return (
     <div className="min-h-screen flex bg-slate-100 dark:bg-slate-950 text-slate-800 dark:text-slate-100 font-body">
@@ -1141,6 +1156,7 @@ export const AdminPage: React.FC = () => {
                             type="button"
                             onClick={() => {
                               setSelectedProdId(p.id);
+                              setStockPage(1);
                               setTab('stock');
                             }}
                             className="px-2.5 py-1 rounded bg-blue-50 text-blue-600 font-bold text-xs cursor-pointer"
@@ -1375,7 +1391,7 @@ export const AdminPage: React.FC = () => {
               <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="font-bold">Lọc theo loại:</span>
+                    <span className="font-bold">Lọc loại:</span>
                     {[
                       { id: '', label: 'Tất cả' },
                       { id: 'reg', label: 'REG' },
@@ -1385,7 +1401,11 @@ export const AdminPage: React.FC = () => {
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() => setStockFilterType(opt.id)}
+                        onClick={() => {
+                          setStockFilterType(opt.id);
+                          setStockPage(1);
+                          fetchAdminStock({ accountType: opt.id, page: 1 });
+                        }}
                         className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer ${
                           stockFilterType === opt.id
                             ? 'bg-blue-600 text-white'
@@ -1395,14 +1415,55 @@ export const AdminPage: React.FC = () => {
                         {opt.label}
                       </button>
                     ))}
+                    <select
+                      value={stockCheckFilter}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setStockCheckFilter(val);
+                        setStockPage(1);
+                        fetchAdminStock({ checkStatus: val, page: 1 });
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-semibold"
+                    >
+                      <option value="">Tất cả TT check</option>
+                      <option value="UNCHECKED">Chưa check</option>
+                      <option value="LIVE">LIVE</option>
+                      <option value="INVALID_AUTH">SAI PASS / DIE</option>
+                      <option value="BANNED">BỊ BAN</option>
+                      <option value="NO_PLAYER">CHƯA TẠO NV</option>
+                    </select>
+                    <input
+                      type="text"
+                      value={stockSearch}
+                      onChange={(e) => setStockSearch(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          setStockPage(1);
+                          fetchAdminStock({ q: stockSearch, page: 1 });
+                        }
+                      }}
+                      placeholder="Tìm mã # hoặc ghi chú..."
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 w-44"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStockPage(1);
+                        fetchAdminStock({ q: stockSearch, page: 1 });
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-white font-bold cursor-pointer"
+                    >
+                      Tìm
+                    </button>
                   </div>
                   <div className="flex flex-wrap items-center gap-3">
                     <button
                       type="button"
                       disabled={batchChecking || displayedStock.filter((s) => s.status === 'available').length === 0}
                       onClick={async () => {
-                        const targetIds = displayedStock
-                          .filter((s) => s.status === 'available')
+                        const avail = displayedStock.filter((s) => s.status === 'available');
+                        const unchecked = avail.filter((s) => !s.check_status);
+                        const targetIds = (unchecked.length > 0 ? unchecked : avail)
                           .slice(0, 10)
                           .map((s) => s.id);
                         if (!targetIds.length) return;
@@ -1416,7 +1477,7 @@ export const AdminPage: React.FC = () => {
                             stopReason: string;
                           }>('/api/admin/stock/check-batch', {
                             method: 'POST',
-                            body: JSON.stringify({ ids: targetIds, delayMs: 900 }),
+                            body: JSON.stringify({ ids: targetIds, delayMs: 1500 }),
                           });
                           if (res.stoppedEarly) {
                             pushToast(
@@ -1429,14 +1490,13 @@ export const AdminPage: React.FC = () => {
                               `Check nhanh xong ${res.checkedCount} acc (LIVE: ${res.liveCount})`
                             );
                           }
-                          const s = await apiFetch<{ items: typeof stockItems }>(`/api/admin/stock/${selectedProdId}`);
-                          setStockItems(s.items);
+                          await fetchAdminStock();
                         } finally {
                           setBatchChecking(false);
                         }
                       }}
                       className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                      title="Check nhanh Gateway 1001/1003 (Direct không proxy, chạy tuần tự tối đa 10 acc/lần)"
+                      title="Check nhanh Gateway 1001/1003 (ưu tiên acc chưa check trên trang hiện tại)"
                     >
                       {batchChecking ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
                       {batchChecking ? 'Đang check nhanh...' : 'Check nhanh (tối đa 10 acc)'}
@@ -1445,12 +1505,12 @@ export const AdminPage: React.FC = () => {
                       type="button"
                       onClick={async () => {
                         setSelectedProdId(0);
-                        const s = await apiFetch<{ items: typeof stockItems }>('/api/admin/stock/0');
-                        setStockItems(s.items);
+                        setStockPage(1);
+                        await fetchAdminStock({ productId: 0, page: 1 });
                       }}
                       className="text-xs font-bold text-blue-600 hover:underline cursor-pointer"
                     >
-                      Xem toàn bộ kho ({stockItems.length})
+                      Xem toàn bộ kho ({stockTotal})
                     </button>
                   </div>
                 </div>
@@ -1459,14 +1519,14 @@ export const AdminPage: React.FC = () => {
                   <table className="w-full text-xs text-left">
                     <thead className="bg-slate-50 dark:bg-slate-800 uppercase text-slate-500">
                       <tr>
-                        <th className="px-3 py-2.5">Ảnh / Mã</th>
-                        <th className="px-3 py-2.5">Tài khoản|Mật khẩu</th>
-                        <th className="px-3 py-2.5">Loại</th>
-                        <th className="px-3 py-2.5">Giá</th>
-                        <th className="px-3 py-2.5">Check nhanh (1001/1003)</th>
-                        <th className="px-3 py-2.5">Ghi chú</th>
-                        <th className="px-3 py-2.5">Trạng thái</th>
-                        <th className="px-3 py-2.5">Thao tác</th>
+                        <th className="px-3 py-2.5 whitespace-nowrap">Ảnh / Mã</th>
+                        <th className="px-3 py-2.5 whitespace-nowrap">Tài khoản|Mật khẩu</th>
+                        <th className="px-3 py-2.5 whitespace-nowrap">Loại</th>
+                        <th className="px-3 py-2.5 whitespace-nowrap">Giá</th>
+                        <th className="px-3 py-2.5 whitespace-nowrap">Check nhanh (1001/1003)</th>
+                        <th className="px-3 py-2.5 whitespace-nowrap">Ghi chú</th>
+                        <th className="px-3 py-2.5 whitespace-nowrap">Trạng thái</th>
+                        <th className="px-3 py-2.5 whitespace-nowrap">Thao tác</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1498,42 +1558,74 @@ export const AdminPage: React.FC = () => {
                             ? 'LỖI CHECK'
                             : 'Chưa check';
                         return (
-                        <tr key={s.id}>
-                          <td className="px-3 py-2.5 flex items-center gap-2">
-                            <img
-                              src={s.preview_image || '/art/demo-acc.jpg'}
-                              alt={s.item_code}
-                              className="w-12 h-8 rounded object-cover border border-slate-300"
-                            />
-                            <div>
-                              <div className="font-bold">#{s.item_code}</div>
-                              <div className="text-[10px] text-slate-400 line-clamp-1">{s.product_name}</div>
-                              {s.seller_username && (
-                                <div className="text-[10px] font-bold text-emerald-600">
-                                  CTV: {s.seller_username} ({formatVnd(s.seller_price || 0)})
+                        <tr key={s.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
+                          <td className="px-3 py-2.5 align-middle min-w-[210px] max-w-[240px]">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <img
+                                src={s.preview_image || '/art/demo-acc.jpg'}
+                                alt={s.item_code}
+                                onClick={() => setViewingStock(s)}
+                                title="Bấm để xem chi tiết"
+                                className="w-12 h-8 shrink-0 rounded object-cover border border-slate-300 dark:border-slate-700 cursor-pointer"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setViewingStock(s)}
+                                title="Bấm để xem đầy đủ thông tin"
+                                className="min-w-0 flex-1 text-left group cursor-pointer"
+                              >
+                                <div className="font-bold text-slate-900 dark:text-white truncate group-hover:text-blue-600">
+                                  #{s.item_code}
                                 </div>
-                              )}
+                                <div className="text-[10px] text-slate-400 truncate">
+                                  {s.product_name || '—'}
+                                </div>
+                                {s.seller_username && (
+                                  <div className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 truncate">
+                                    CTV: {s.seller_username} ({formatVnd(s.seller_price || 0)})
+                                  </div>
+                                )}
+                              </button>
                             </div>
                           </td>
-                          <td className="px-3 py-2.5 font-mono text-emerald-700 dark:text-emerald-300">
-                            {s.data_plain}
+                          <td className="px-3 py-2.5 align-middle max-w-[175px]">
+                            <button
+                              type="button"
+                              onClick={() => setViewingStock(s)}
+                              title="Bấm để xem đầy đủ tài khoản|mật khẩu"
+                              className="block w-full text-left font-mono text-emerald-700 dark:text-emerald-300 truncate hover:underline cursor-pointer"
+                            >
+                              {s.data_plain}
+                            </button>
                           </td>
-                          <td className="px-3 py-2.5 uppercase font-bold">{s.account_type}</td>
-                          <td className="px-3 py-2.5 font-bold text-blue-600">{formatVnd(s.price)}</td>
-                          <td className="px-3 py-2.5 max-w-[220px]">
-                            <span className={`inline-block px-2 py-0.5 rounded-full font-bold text-[10px] ${checkBadgeCls}`}>
+                          <td className="px-3 py-2.5 align-middle uppercase font-bold whitespace-nowrap">{s.account_type}</td>
+                          <td className="px-3 py-2.5 align-middle font-bold text-blue-600 whitespace-nowrap">{formatVnd(s.price)}</td>
+                          <td className="px-3 py-2.5 align-middle max-w-[200px]">
+                            <span className={`inline-block px-2 py-0.5 rounded-full font-bold text-[10px] whitespace-nowrap ${checkBadgeCls}`}>
                               {checkLabel}
                             </span>
                             {s.check_message && (
-                              <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5" title={s.check_message}>
+                              <button
+                                type="button"
+                                onClick={() => setViewingStock(s)}
+                                title="Bấm để xem đầy đủ thông báo check"
+                                className="block w-full text-left text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5 hover:text-blue-600 cursor-pointer"
+                              >
                                 {s.check_message}
-                              </div>
+                              </button>
                             )}
                           </td>
-                          <td className="px-3 py-2.5 max-w-[180px] truncate" title={s.note}>
-                            {s.note}
+                          <td className="px-3 py-2.5 align-middle max-w-[170px]">
+                            <button
+                              type="button"
+                              onClick={() => setViewingStock(s)}
+                              title="Bấm để xem ghi chú đầy đủ"
+                              className="block w-full text-left truncate text-slate-600 dark:text-slate-300 hover:text-blue-600 cursor-pointer"
+                            >
+                              {s.note || '—'}
+                            </button>
                           </td>
-                          <td className="px-3 py-2.5">
+                          <td className="px-3 py-2.5 align-middle whitespace-nowrap">
                             <span
                               className={`px-2 py-0.5 rounded-full font-bold ${
                                 s.status === 'available'
@@ -1544,84 +1636,94 @@ export const AdminPage: React.FC = () => {
                               {s.status === 'available' ? 'Còn hàng' : 'Đã bán'}
                             </span>
                           </td>
-                          <td className="px-3 py-2.5">
-                            {s.status === 'available' && (
-                              <div className="flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  disabled={isChecking || batchChecking}
-                                  onClick={async () => {
-                                    setCheckingStockIds((prev) => ({ ...prev, [s.id]: true }));
-                                    try {
-                                      const res = await apiFetch<{
-                                        check_status: string;
-                                        check_message: string;
-                                        checked_at: string;
-                                      }>(`/api/admin/stock/${s.id}/check`, { method: 'POST' });
-                                      setStockItems((prev) =>
-                                        prev.map((row) =>
-                                          row.id === s.id
-                                            ? {
-                                                ...row,
-                                                check_status: res.check_status,
-                                                check_message: res.check_message,
-                                                checked_at: res.checked_at,
-                                              }
-                                            : row
-                                        )
-                                      );
-                                      pushToast(
-                                        res.check_status === 'LIVE'
-                                          ? 'success'
-                                          : res.check_status === 'INVALID_AUTH' || res.check_status === 'BANNED'
-                                          ? 'error'
-                                          : 'info',
-                                        `#${s.item_code}: ${res.check_message}`
-                                      );
-                                    } finally {
-                                      setCheckingStockIds((prev) => {
-                                        const next = { ...prev };
-                                        delete next[s.id];
-                                        return next;
-                                      });
+                          <td className="px-3 py-2.5 align-middle whitespace-nowrap">
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setViewingStock(s)}
+                                className="text-slate-500 hover:text-blue-600 cursor-pointer"
+                                title="Xem đầy đủ"
+                              >
+                                <Eye className="w-4 h-4" />
+                              </button>
+                              {s.status === 'available' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={isChecking || batchChecking}
+                                    onClick={async () => {
+                                      setCheckingStockIds((prev) => ({ ...prev, [s.id]: true }));
+                                      try {
+                                        const res = await apiFetch<{
+                                          check_status: string;
+                                          check_message: string;
+                                          checked_at: string;
+                                        }>(`/api/admin/stock/${s.id}/check`, { method: 'POST' });
+                                        setStockItems((prev) =>
+                                          prev.map((row) =>
+                                            row.id === s.id
+                                              ? {
+                                                  ...row,
+                                                  check_status: res.check_status,
+                                                  check_message: res.check_message,
+                                                  checked_at: res.checked_at,
+                                                }
+                                              : row
+                                          )
+                                        );
+                                        pushToast(
+                                          res.check_status === 'LIVE'
+                                            ? 'success'
+                                            : res.check_status === 'INVALID_AUTH' || res.check_status === 'BANNED'
+                                            ? 'error'
+                                            : 'info',
+                                          `#${s.item_code}: ${res.check_message}`
+                                        );
+                                      } finally {
+                                        setCheckingStockIds((prev) => {
+                                          const next = { ...prev };
+                                          delete next[s.id];
+                                          return next;
+                                        });
+                                      }
+                                    }}
+                                    className="text-amber-600 hover:text-amber-700 cursor-pointer disabled:opacity-50"
+                                    title="Check nhanh (Gateway 1001/1003)"
+                                  >
+                                    {isChecking ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setEditingStock({
+                                        id: s.id,
+                                        credentials: s.data_plain,
+                                        previewImage: s.preview_image,
+                                        accountType: (s.account_type as 'reg' | 'log' | 'tui_mu') || 'log',
+                                        price: s.price,
+                                        note: s.note,
+                                      })
                                     }
-                                  }}
-                                  className="text-amber-600 hover:text-amber-700 cursor-pointer disabled:opacity-50"
-                                  title="Check nhanh (Gateway 1001/1003)"
-                                >
-                                  {isChecking ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setEditingStock({
-                                      id: s.id,
-                                      credentials: s.data_plain,
-                                      previewImage: s.preview_image,
-                                      accountType: s.account_type,
-                                      price: s.price,
-                                      note: s.note,
-                                    })
-                                  }
-                                  className="text-blue-600 cursor-pointer"
-                                  title="Sửa"
-                                >
-                                  <Pencil className="w-4 h-4" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    await apiFetch(`/api/admin/stock/${s.id}`, { method: 'DELETE' });
-                                    pushToast('info', 'Đã xóa khỏi kho');
-                                    loadTab('stock');
-                                  }}
-                                  className="text-red-500 cursor-pointer"
-                                  title="Xóa"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              </div>
-                            )}
+                                    className="text-blue-600 cursor-pointer"
+                                    title="Sửa"
+                                  >
+                                    <Pencil className="w-4 h-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await apiFetch(`/api/admin/stock/${s.id}`, { method: 'DELETE' });
+                                      pushToast('info', 'Đã xóa khỏi kho');
+                                      loadTab('stock');
+                                    }}
+                                    className="text-red-500 cursor-pointer"
+                                    title="Xóa"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
                           </td>
                         </tr>
                         );
@@ -1629,7 +1731,32 @@ export const AdminPage: React.FC = () => {
                     </tbody>
                   </table>
                 </div>
+
+                <Pagination
+                  page={stockPage}
+                  totalPages={stockTotalPages}
+                  totalItems={stockTotal}
+                  onPageChange={(p) => fetchAdminStock({ page: p })}
+                />
               </div>
+
+              <StockDetailModal
+                item={viewingStock}
+                onClose={() => setViewingStock(null)}
+                onEdit={
+                  viewingStock
+                    ? () =>
+                        setEditingStock({
+                          id: viewingStock.id,
+                          credentials: viewingStock.data_plain,
+                          previewImage: viewingStock.preview_image,
+                          accountType: (viewingStock.account_type as 'reg' | 'log' | 'tui_mu') || 'log',
+                          price: viewingStock.price,
+                          note: viewingStock.note,
+                        })
+                    : undefined
+                }
+              />
 
               {/* Edit Stock Modal */}
               {editingStock && (
@@ -2178,6 +2305,13 @@ export const AdminPage: React.FC = () => {
                     </tbody>
                   </table>
                 </div>
+
+                <Pagination
+                  page={stockPage}
+                  totalPages={stockTotalPages}
+                  totalItems={stockTotal}
+                  onPageChange={(p) => fetchAdminStock({ page: p })}
+                />
               </div>
 
               <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
@@ -2243,6 +2377,13 @@ export const AdminPage: React.FC = () => {
                     </tbody>
                   </table>
                 </div>
+
+                <Pagination
+                  page={stockPage}
+                  totalPages={stockTotalPages}
+                  totalItems={stockTotal}
+                  onPageChange={(p) => fetchAdminStock({ page: p })}
+                />
               </div>
 
               <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
@@ -2303,6 +2444,13 @@ export const AdminPage: React.FC = () => {
                     </tbody>
                   </table>
                 </div>
+
+                <Pagination
+                  page={stockPage}
+                  totalPages={stockTotalPages}
+                  totalItems={stockTotal}
+                  onPageChange={(p) => fetchAdminStock({ page: p })}
+                />
               </div>
             </div>
           )}

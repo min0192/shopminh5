@@ -41,6 +41,7 @@ export const LazyImage: React.FC<{
         src={src}
         alt={alt}
         loading="lazy"
+        decoding="async"
         onLoad={() => setLoaded(true)}
         className={`${
           isAuto

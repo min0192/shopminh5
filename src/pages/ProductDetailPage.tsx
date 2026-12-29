@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -16,6 +16,7 @@ import {
 import { apiFetch, formatVnd } from '../lib/api';
 import { useApp } from '../context/AppContext';
 import { AccountCard, AccountCardData } from '../components/AccountCard';
+import { Pagination } from '../components/Pagination';
 
 interface ProductDetail {
   id: number;
@@ -50,11 +51,14 @@ export const ProductDetailPage: React.FC = () => {
   const [items, setItems] = useState<AccountCardData[]>([]);
   const [error, setError] = useState('');
 
-  // Image 2 Filter Bar states
+  // Image 2 Filter Bar states + server pagination
   const [priceFilter, setPriceFilter] = useState('all');
   const [sortBy, setSortBy] = useState('default');
   const [searchInput, setSearchInput] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [totalItems, setTotalItems] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
 
   // Checkout / Blind-bag / Service states
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -65,16 +69,40 @@ export const ProductDetailPage: React.FC = () => {
   const [purchaseResult, setPurchaseResult] = useState<PurchaseResult | null>(null);
   const [copied, setCopied] = useState(false);
 
-  async function loadProduct() {
+  async function loadProduct(opts?: {
+    page?: number;
+    priceFilter?: string;
+    sort?: string;
+    q?: string;
+  }) {
     if (!slug) return;
     setLoading(true);
     setError('');
+    const targetPage = opts?.page ?? page;
+    const pf = opts?.priceFilter ?? priceFilter;
+    const sort = opts?.sort ?? sortBy;
+    const q = opts?.q ?? appliedSearch;
+
+    const params = new URLSearchParams();
+    params.set('page', String(targetPage));
+    params.set('limit', '12');
+    if (pf && pf !== 'all') params.set('priceFilter', pf);
+    if (sort && sort !== 'default') params.set('sort', sort);
+    if (q.trim()) params.set('q', q.trim());
+
     try {
-      const res = await apiFetch<{ product: ProductDetail; items: AccountCardData[] }>(
-        `/api/store/products/${slug}`
-      );
+      const res = await apiFetch<{
+        product: ProductDetail;
+        items: AccountCardData[];
+        total?: number;
+        page?: number;
+        totalPages?: number;
+      }>(`/api/store/products/${slug}?${params.toString()}`);
       setProduct(res.product);
       setItems(res.items);
+      setTotalItems(res.total ?? res.items.length);
+      setPage(res.page ?? targetPage);
+      setTotalPages(res.totalPages ?? 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không tải được sản phẩm.');
     } finally {
@@ -83,34 +111,12 @@ export const ProductDetailPage: React.FC = () => {
   }
 
   useEffect(() => {
-    loadProduct();
+    setPage(1);
+    loadProduct({ page: 1 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slug]);
 
-  const filteredItems = useMemo(() => {
-    let list = [...items];
-    if (priceFilter === 'under_500k') list = list.filter((i) => i.price < 500000);
-    else if (priceFilter === '500k_2m') list = list.filter((i) => i.price >= 500000 && i.price <= 2000000);
-    else if (priceFilter === '2m_5m') list = list.filter((i) => i.price > 2000000 && i.price <= 5000000);
-    else if (priceFilter === 'over_5m') list = list.filter((i) => i.price > 5000000);
-
-    const q = appliedSearch.trim().toLowerCase();
-    if (q) {
-      list = list.filter(
-        (i) =>
-          i.item_code.toLowerCase().includes(q) ||
-          i.label.toLowerCase().includes(q) ||
-          i.note.toLowerCase().includes(q) ||
-          i.rank_info.toLowerCase().includes(q)
-      );
-    }
-
-    if (sortBy === 'price_asc') list.sort((a, b) => a.price - b.price);
-    else if (sortBy === 'price_desc') list.sort((a, b) => b.price - a.price);
-    else if (sortBy === 'newest') list.sort((a, b) => b.id - a.id);
-
-    return list;
-  }, [items, priceFilter, sortBy, appliedSearch]);
+  const filteredItems = items;
 
   async function executePurchase() {
     if (!product) return;
@@ -285,7 +291,12 @@ export const ProductDetailPage: React.FC = () => {
                 </label>
                 <select
                   value={priceFilter}
-                  onChange={(e) => setPriceFilter(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setPriceFilter(val);
+                    setPage(1);
+                    loadProduct({ priceFilter: val, page: 1 });
+                  }}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-sm"
                 >
                   <option value="all">Tất cả</option>
@@ -302,7 +313,12 @@ export const ProductDetailPage: React.FC = () => {
                 </label>
                 <select
                   value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSortBy(val);
+                    setPage(1);
+                    loadProduct({ sort: val, page: 1 });
+                  }}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-sm"
                 >
                   <option value="default">Mặc định</option>
@@ -321,7 +337,11 @@ export const ProductDetailPage: React.FC = () => {
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') setAppliedSearch(searchInput);
+                    if (e.key === 'Enter') {
+                      setAppliedSearch(searchInput);
+                      setPage(1);
+                      loadProduct({ q: searchInput, page: 1 });
+                    }
                   }}
                   placeholder="Nhập mã SP, tên, ghi chú..."
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-sm"
@@ -331,7 +351,11 @@ export const ProductDetailPage: React.FC = () => {
               <div className="lg:col-span-2 flex gap-2">
                 <button
                   type="button"
-                  onClick={() => setAppliedSearch(searchInput)}
+                  onClick={() => {
+                    setAppliedSearch(searchInput);
+                    setPage(1);
+                    loadProduct({ q: searchInput, page: 1 });
+                  }}
                   className="flex-1 py-2 px-3 rounded-xl bg-[#0944f6] hover:bg-blue-700 text-white font-bold text-xs flex items-center justify-center gap-1 cursor-pointer"
                 >
                   <Search className="w-3.5 h-3.5" /> Tìm
@@ -343,6 +367,8 @@ export const ProductDetailPage: React.FC = () => {
                     setSortBy('default');
                     setSearchInput('');
                     setAppliedSearch('');
+                    setPage(1);
+                    loadProduct({ priceFilter: 'all', sort: 'default', q: '', page: 1 });
                   }}
                   className="py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700 font-bold text-xs flex items-center justify-center gap-1 cursor-pointer"
                 >
@@ -358,10 +384,21 @@ export const ProductDetailPage: React.FC = () => {
               Không tìm thấy tài khoản phù hợp hoặc danh mục đã bán hết.
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-start">
-              {filteredItems.map((acc, idx) => (
-                <AccountCard key={acc.id} item={acc} productSlug={product.slug} colorSeed={idx} />
-              ))}
+            <div className="space-y-5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-start">
+                {filteredItems.map((acc, idx) => (
+                  <AccountCard key={acc.id} item={acc} productSlug={product.slug} colorSeed={idx} />
+                ))}
+              </div>
+              <Pagination
+                page={page}
+                totalPages={totalPages}
+                totalItems={totalItems}
+                onPageChange={(p) => {
+                  loadProduct({ page: p });
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+              />
             </div>
           )}
         </>

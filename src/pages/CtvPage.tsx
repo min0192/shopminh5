@@ -19,10 +19,13 @@ import {
   KeyRound,
   BarChart3,
   X,
+  Eye,
 } from 'lucide-react';
 import { apiFetch, formatVnd } from '../lib/api';
 import { useApp } from '../context/AppContext';
 import { TurnstileWidget } from '../components/TurnstileWidget';
+import { Pagination } from '../components/Pagination';
+import { StockDetailModal, type StockDetailItem } from '../components/StockDetailModal';
 
 type CtvTab = 'overview' | 'stock' | 'sales';
 
@@ -88,6 +91,12 @@ export const CtvPage: React.FC = () => {
     }>
   >([]);
   const [stockFilterType, setStockFilterType] = useState<string>('');
+  const [stockCheckFilter, setStockCheckFilter] = useState<string>('');
+  const [stockSearch, setStockSearch] = useState<string>('');
+  const [stockPage, setStockPage] = useState<number>(1);
+  const [stockTotal, setStockTotal] = useState<number>(0);
+  const [stockTotalPages, setStockTotalPages] = useState<number>(1);
+  const [viewingStock, setViewingStock] = useState<StockDetailItem | null>(null);
   const [checkingIds, setCheckingIds] = useState<Record<number, boolean>>({});
   const [batchChecking, setBatchChecking] = useState(false);
   const [selectedProdId, setSelectedProdId] = useState<number>(0);
@@ -161,6 +170,36 @@ export const CtvPage: React.FC = () => {
     }
   }
 
+  async function fetchCtvStock(opts?: {
+    page?: number;
+    accountType?: string;
+    checkStatus?: string;
+    q?: string;
+  }) {
+    const page = opts?.page !== undefined ? opts.page : stockPage;
+    const accountType = opts?.accountType !== undefined ? opts.accountType : stockFilterType;
+    const checkStatus = opts?.checkStatus !== undefined ? opts.checkStatus : stockCheckFilter;
+    const q = opts?.q !== undefined ? opts.q : stockSearch;
+
+    const params = new URLSearchParams();
+    params.set('page', String(page));
+    params.set('limit', '30');
+    if (accountType) params.set('accountType', accountType);
+    if (checkStatus) params.set('checkStatus', checkStatus);
+    if (q.trim()) params.set('q', q.trim());
+
+    const st = await apiFetch<{
+      items: typeof stockItems;
+      total: number;
+      page: number;
+      totalPages: number;
+    }>(`/api/ctv/stock?${params.toString()}`);
+    setStockItems(st.items);
+    setStockTotal(st.total ?? st.items.length);
+    setStockPage(st.page ?? page);
+    setStockTotalPages(st.totalPages ?? 1);
+  }
+
   async function loadTab(currentTab: CtvTab) {
     try {
       if (currentTab === 'overview') {
@@ -174,12 +213,11 @@ export const CtvPage: React.FC = () => {
           }));
         }
       } else if (currentTab === 'stock') {
-        const [ov, st] = await Promise.all([
+        const [ov] = await Promise.all([
           apiFetch<NonNullable<typeof overview>>('/api/ctv/overview'),
-          apiFetch<{ items: typeof stockItems }>('/api/ctv/stock'),
+          fetchCtvStock({ page: stockPage }),
         ]);
         setOverview(ov);
-        setStockItems(st.items);
         if (!selectedProdId && ov.allowedProducts[0]) {
           setSelectedProdId(ov.allowedProducts[0].id);
           setSingleAcc((prev) => ({
@@ -317,9 +355,7 @@ export const CtvPage: React.FC = () => {
   }
 
   const allowedProducts = overview?.allowedProducts || [];
-  const displayedStock = stockFilterType
-    ? stockItems.filter((s) => s.account_type === stockFilterType)
-    : stockItems;
+  const displayedStock = stockItems;
   const previewDisplayPrice = Math.round((Number(singleAcc.sellerPrice) || 0) * 1.1);
 
   return (
@@ -606,6 +642,13 @@ export const CtvPage: React.FC = () => {
                     </tbody>
                   </table>
                 </div>
+
+                <Pagination
+                  page={stockPage}
+                  totalPages={stockTotalPages}
+                  totalItems={stockTotal}
+                  onPageChange={(p) => fetchCtvStock({ page: p })}
+                />
               </div>
             </div>
           )}
@@ -837,7 +880,7 @@ export const CtvPage: React.FC = () => {
               {/* Filter & Stock Table */}
               <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="font-bold">Lọc loại:</span>
                     {[
                       { id: '', label: 'Tất cả' },
@@ -847,7 +890,11 @@ export const CtvPage: React.FC = () => {
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() => setStockFilterType(opt.id)}
+                        onClick={() => {
+                          setStockFilterType(opt.id);
+                          setStockPage(1);
+                          fetchCtvStock({ accountType: opt.id, page: 1 });
+                        }}
                         className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer ${
                           stockFilterType === opt.id
                             ? 'bg-emerald-600 text-white'
@@ -857,14 +904,55 @@ export const CtvPage: React.FC = () => {
                         {opt.label}
                       </button>
                     ))}
+                    <select
+                      value={stockCheckFilter}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setStockCheckFilter(val);
+                        setStockPage(1);
+                        fetchCtvStock({ checkStatus: val, page: 1 });
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-semibold"
+                    >
+                      <option value="">Tất cả TT check</option>
+                      <option value="UNCHECKED">Chưa check</option>
+                      <option value="LIVE">LIVE</option>
+                      <option value="INVALID_AUTH">SAI PASS / DIE</option>
+                      <option value="BANNED">BỊ BAN</option>
+                      <option value="NO_PLAYER">CHƯA TẠO NV</option>
+                    </select>
+                    <input
+                      type="text"
+                      value={stockSearch}
+                      onChange={(e) => setStockSearch(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          setStockPage(1);
+                          fetchCtvStock({ q: stockSearch, page: 1 });
+                        }
+                      }}
+                      placeholder="Tìm mã # hoặc ghi chú..."
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 w-44"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStockPage(1);
+                        fetchCtvStock({ q: stockSearch, page: 1 });
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-white font-bold cursor-pointer"
+                    >
+                      Tìm
+                    </button>
                   </div>
                   <div className="flex flex-wrap items-center gap-3">
                     <button
                       type="button"
                       disabled={batchChecking || displayedStock.filter((s) => s.status === 'available').length === 0}
                       onClick={async () => {
-                        const targetIds = displayedStock
-                          .filter((s) => s.status === 'available')
+                        const avail = displayedStock.filter((s) => s.status === 'available');
+                        const unchecked = avail.filter((s) => !s.check_status);
+                        const targetIds = (unchecked.length > 0 ? unchecked : avail)
                           .slice(0, 10)
                           .map((s) => s.id);
                         if (!targetIds.length) return;
@@ -878,7 +966,7 @@ export const CtvPage: React.FC = () => {
                             stopReason: string;
                           }>('/api/ctv/stock/check-batch', {
                             method: 'POST',
-                            body: JSON.stringify({ ids: targetIds, delayMs: 900 }),
+                            body: JSON.stringify({ ids: targetIds, delayMs: 1500 }),
                           });
                           if (res.stoppedEarly) {
                             pushToast(
@@ -891,18 +979,18 @@ export const CtvPage: React.FC = () => {
                               `Check nhanh xong ${res.checkedCount} acc (LIVE: ${res.liveCount})`
                             );
                           }
-                          loadTab('stock');
+                          await fetchCtvStock();
                         } finally {
                           setBatchChecking(false);
                         }
                       }}
                       className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                      title="Check nhanh Gateway 1001/1003 (Direct không proxy, chạy tuần tự tối đa 10 acc/lần)"
+                      title="Check nhanh Gateway 1001/1003 (ưu tiên acc chưa check trên trang hiện tại)"
                     >
                       {batchChecking ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
                       {batchChecking ? 'Đang check nhanh...' : 'Check nhanh (tối đa 10 acc)'}
                     </button>
-                    <span className="text-slate-400">Tổng: {displayedStock.length} tài khoản của bạn</span>
+                    <span className="text-slate-400">Tổng: {stockTotal} tài khoản của bạn</span>
                   </div>
                 </div>
 
@@ -910,14 +998,14 @@ export const CtvPage: React.FC = () => {
                   <table className="w-full text-xs text-left">
                     <thead className="bg-slate-50 dark:bg-slate-800 uppercase text-slate-500">
                       <tr>
-                        <th className="px-3 py-2.5">Ảnh / Mã</th>
-                        <th className="px-3 py-2.5">Tài khoản|Mật khẩu</th>
-                        <th className="px-3 py-2.5">Loại</th>
-                        <th className="px-3 py-2.5">Thực nhận (Gốc)</th>
-                        <th className="px-3 py-2.5">Giá bán web (+10%)</th>
-                        <th className="px-3 py-2.5">Check nhanh (1001/1003)</th>
-                        <th className="px-3 py-2.5">Trạng thái</th>
-                        <th className="px-3 py-2.5">Thao tác</th>
+                        <th className="px-3 py-2.5 whitespace-nowrap">Ảnh / Mã</th>
+                        <th className="px-3 py-2.5 whitespace-nowrap">Tài khoản|Mật khẩu</th>
+                        <th className="px-3 py-2.5 whitespace-nowrap">Loại</th>
+                        <th className="px-3 py-2.5 whitespace-nowrap">Thực nhận (Gốc)</th>
+                        <th className="px-3 py-2.5 whitespace-nowrap">Giá bán web (+10%)</th>
+                        <th className="px-3 py-2.5 whitespace-nowrap">Check nhanh (1001/1003)</th>
+                        <th className="px-3 py-2.5 whitespace-nowrap">Trạng thái</th>
+                        <th className="px-3 py-2.5 whitespace-nowrap">Thao tác</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -949,35 +1037,58 @@ export const CtvPage: React.FC = () => {
                             ? 'LỖI CHECK'
                             : 'Chưa check';
                         return (
-                          <tr key={s.id}>
-                            <td className="px-3 py-2.5 flex items-center gap-2">
-                              <img
-                                src={s.preview_image || '/art/demo-acc.jpg'}
-                                alt={s.item_code}
-                                className="w-12 h-8 rounded object-cover border border-slate-300"
-                              />
-                              <div>
-                                <div className="font-bold">#{s.item_code}</div>
-                                <div className="text-[10px] text-slate-400 line-clamp-1">{s.product_name}</div>
+                          <tr key={s.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
+                            <td className="px-3 py-2.5 align-middle min-w-[200px] max-w-[230px]">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <img
+                                  src={s.preview_image || '/art/demo-acc.jpg'}
+                                  alt={s.item_code}
+                                  onClick={() => setViewingStock(s)}
+                                  title="Bấm để xem chi tiết"
+                                  className="w-12 h-8 shrink-0 rounded object-cover border border-slate-300 dark:border-slate-700 cursor-pointer"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setViewingStock(s)}
+                                  title="Bấm để xem đầy đủ thông tin"
+                                  className="min-w-0 flex-1 text-left group cursor-pointer"
+                                >
+                                  <div className="font-bold text-slate-900 dark:text-white truncate group-hover:text-blue-600">
+                                    #{s.item_code}
+                                  </div>
+                                  <div className="text-[10px] text-slate-400 truncate">{s.product_name || '—'}</div>
+                                </button>
                               </div>
                             </td>
-                            <td className="px-3 py-2.5 font-mono text-emerald-700 dark:text-emerald-300">
-                              {s.data_plain}
+                            <td className="px-3 py-2.5 align-middle max-w-[175px]">
+                              <button
+                                type="button"
+                                onClick={() => setViewingStock(s)}
+                                title="Bấm để xem đầy đủ tài khoản|mật khẩu"
+                                className="block w-full text-left font-mono text-emerald-700 dark:text-emerald-300 truncate hover:underline cursor-pointer"
+                              >
+                                {s.data_plain}
+                              </button>
                             </td>
-                            <td className="px-3 py-2.5 uppercase font-bold">{s.account_type}</td>
-                            <td className="px-3 py-2.5 font-bold text-emerald-600">{formatVnd(s.seller_price || Math.round(s.price / 1.1))}</td>
-                            <td className="px-3 py-2.5 font-bold text-blue-600">{formatVnd(s.price)}</td>
-                            <td className="px-3 py-2.5 max-w-[200px]">
-                              <span className={`inline-block px-2 py-0.5 rounded-full font-bold text-[10px] ${checkBadgeCls}`}>
+                            <td className="px-3 py-2.5 align-middle uppercase font-bold whitespace-nowrap">{s.account_type}</td>
+                            <td className="px-3 py-2.5 align-middle font-bold text-emerald-600 whitespace-nowrap">{formatVnd(s.seller_price || Math.round(s.price / 1.1))}</td>
+                            <td className="px-3 py-2.5 align-middle font-bold text-blue-600 whitespace-nowrap">{formatVnd(s.price)}</td>
+                            <td className="px-3 py-2.5 align-middle max-w-[200px]">
+                              <span className={`inline-block px-2 py-0.5 rounded-full font-bold text-[10px] whitespace-nowrap ${checkBadgeCls}`}>
                                 {checkLabel}
                               </span>
                               {s.check_message && (
-                                <div className="text-[10px] text-slate-500 truncate mt-0.5" title={s.check_message}>
+                                <button
+                                  type="button"
+                                  onClick={() => setViewingStock(s)}
+                                  title="Bấm để xem đầy đủ thông báo check"
+                                  className="block w-full text-left text-[10px] text-slate-500 truncate mt-0.5 hover:text-blue-600 cursor-pointer"
+                                >
                                   {s.check_message}
-                                </div>
+                                </button>
                               )}
                             </td>
-                            <td className="px-3 py-2.5">
+                            <td className="px-3 py-2.5 align-middle whitespace-nowrap">
                               <span
                                 className={`px-2 py-0.5 rounded-full font-bold ${
                                   s.status === 'available'
@@ -988,84 +1099,94 @@ export const CtvPage: React.FC = () => {
                                 {s.status === 'available' ? 'Còn hàng' : 'Đã bán'}
                               </span>
                             </td>
-                            <td className="px-3 py-2.5">
-                              {s.status === 'available' && (
-                                <div className="flex items-center gap-2">
-                                  <button
-                                    type="button"
-                                    disabled={isChecking || batchChecking}
-                                    onClick={async () => {
-                                      setCheckingIds((prev) => ({ ...prev, [s.id]: true }));
-                                      try {
-                                        const res = await apiFetch<{
-                                          check_status: string;
-                                          check_message: string;
-                                          checked_at: string;
-                                        }>(`/api/ctv/stock/${s.id}/check`, { method: 'POST' });
-                                        setStockItems((prev) =>
-                                          prev.map((row) =>
-                                            row.id === s.id
-                                              ? {
-                                                  ...row,
-                                                  check_status: res.check_status,
-                                                  check_message: res.check_message,
-                                                  checked_at: res.checked_at,
-                                                }
-                                              : row
-                                          )
-                                        );
-                                        pushToast(
-                                          res.check_status === 'LIVE'
-                                            ? 'success'
-                                            : res.check_status === 'INVALID_AUTH' || res.check_status === 'BANNED'
-                                            ? 'error'
-                                            : 'info',
-                                          `#${s.item_code}: ${res.check_message}`
-                                        );
-                                      } finally {
-                                        setCheckingIds((prev) => {
-                                          const next = { ...prev };
-                                          delete next[s.id];
-                                          return next;
-                                        });
+                            <td className="px-3 py-2.5 align-middle whitespace-nowrap">
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setViewingStock(s)}
+                                  className="text-slate-500 hover:text-blue-600 cursor-pointer"
+                                  title="Xem đầy đủ"
+                                >
+                                  <Eye className="w-4 h-4" />
+                                </button>
+                                {s.status === 'available' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={isChecking || batchChecking}
+                                      onClick={async () => {
+                                        setCheckingIds((prev) => ({ ...prev, [s.id]: true }));
+                                        try {
+                                          const res = await apiFetch<{
+                                            check_status: string;
+                                            check_message: string;
+                                            checked_at: string;
+                                          }>(`/api/ctv/stock/${s.id}/check`, { method: 'POST' });
+                                          setStockItems((prev) =>
+                                            prev.map((row) =>
+                                              row.id === s.id
+                                                ? {
+                                                    ...row,
+                                                    check_status: res.check_status,
+                                                    check_message: res.check_message,
+                                                    checked_at: res.checked_at,
+                                                  }
+                                                : row
+                                            )
+                                          );
+                                          pushToast(
+                                            res.check_status === 'LIVE'
+                                              ? 'success'
+                                              : res.check_status === 'INVALID_AUTH' || res.check_status === 'BANNED'
+                                              ? 'error'
+                                              : 'info',
+                                            `#${s.item_code}: ${res.check_message}`
+                                          );
+                                        } finally {
+                                          setCheckingIds((prev) => {
+                                            const next = { ...prev };
+                                            delete next[s.id];
+                                            return next;
+                                          });
+                                        }
+                                      }}
+                                      className="text-amber-600 hover:text-amber-700 cursor-pointer disabled:opacity-50"
+                                      title="Check nhanh (1001/1003)"
+                                    >
+                                      {isChecking ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setEditingStock({
+                                          id: s.id,
+                                          credentials: s.data_plain,
+                                          previewImage: s.preview_image,
+                                          accountType: s.account_type === 'reg' ? 'reg' : 'log',
+                                          sellerPrice: s.seller_price || Math.round(s.price / 1.1),
+                                          note: s.note,
+                                        })
                                       }
-                                    }}
-                                    className="text-amber-600 hover:text-amber-700 cursor-pointer disabled:opacity-50"
-                                    title="Check nhanh (1001/1003)"
-                                  >
-                                    {isChecking ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setEditingStock({
-                                        id: s.id,
-                                        credentials: s.data_plain,
-                                        previewImage: s.preview_image,
-                                        accountType: s.account_type === 'reg' ? 'reg' : 'log',
-                                        sellerPrice: s.seller_price || Math.round(s.price / 1.1),
-                                        note: s.note,
-                                      })
-                                    }
-                                    className="text-blue-600 cursor-pointer"
-                                    title="Sửa"
-                                  >
-                                    <Pencil className="w-4 h-4" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={async () => {
-                                      await apiFetch(`/api/ctv/stock/${s.id}`, { method: 'DELETE' });
-                                      pushToast('info', 'Đã xóa acc khỏi kho');
-                                      loadTab('stock');
-                                    }}
-                                    className="text-red-500 cursor-pointer"
-                                    title="Xóa"
-                                  >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
-                                </div>
-                              )}
+                                      className="text-blue-600 cursor-pointer"
+                                      title="Sửa"
+                                    >
+                                      <Pencil className="w-4 h-4" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        await apiFetch(`/api/ctv/stock/${s.id}`, { method: 'DELETE' });
+                                        pushToast('info', 'Đã xóa acc khỏi kho');
+                                        loadTab('stock');
+                                      }}
+                                      className="text-red-500 cursor-pointer"
+                                      title="Xóa"
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         );
@@ -1080,6 +1201,13 @@ export const CtvPage: React.FC = () => {
                     </tbody>
                   </table>
                 </div>
+
+                <Pagination
+                  page={stockPage}
+                  totalPages={stockTotalPages}
+                  totalItems={stockTotal}
+                  onPageChange={(p) => fetchCtvStock({ page: p })}
+                />
               </div>
             </div>
           )}
@@ -1139,6 +1267,25 @@ export const CtvPage: React.FC = () => {
           )}
         </main>
       </div>
+
+      <StockDetailModal
+        item={viewingStock}
+        showCtvOriginalPrice
+        onClose={() => setViewingStock(null)}
+        onEdit={
+          viewingStock
+            ? () =>
+                setEditingStock({
+                  id: viewingStock.id,
+                  credentials: viewingStock.data_plain,
+                  previewImage: viewingStock.preview_image,
+                  accountType: viewingStock.account_type === 'reg' ? 'reg' : 'log',
+                  sellerPrice: viewingStock.seller_price || Math.round(viewingStock.price / 1.1),
+                  note: viewingStock.note,
+                })
+            : undefined
+        }
+      />
 
       {/* Edit Stock Modal */}
       {editingStock && (

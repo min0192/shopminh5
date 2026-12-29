@@ -679,6 +679,59 @@ app.get('/api/store/home', async (_req: Request, res: Response) => {
   });
 });
 
+async function queryStoreProductItems(
+  baseClauses: string[],
+  baseParams: Array<string | number>,
+  query: Record<string, unknown>
+) {
+  const clauses = [...baseClauses];
+  const params = [...baseParams];
+
+  const priceFilter = String(query.priceFilter || '');
+  if (priceFilter === 'under_500k') clauses.push(`price < 500000`);
+  else if (priceFilter === '500k_2m') clauses.push(`price BETWEEN 500000 AND 2000000`);
+  else if (priceFilter === '2m_5m') clauses.push(`price BETWEEN 2000001 AND 5000000`);
+  else if (priceFilter === 'over_5m') clauses.push(`price > 5000000`);
+
+  const q = String(query.q || '').trim();
+  if (q) {
+    params.push(`%${q}%`);
+    const p = `$${params.length}`;
+    clauses.push(`(item_code ILIKE ${p} OR label ILIKE ${p} OR note ILIKE ${p} OR rank_info ILIKE ${p})`);
+  }
+
+  const sort = String(query.sort || 'default');
+  const orderBy =
+    sort === 'price_asc'
+      ? 'price ASC, id DESC'
+      : sort === 'price_desc'
+      ? 'price DESC, id DESC'
+      : 'id DESC';
+
+  const where = `WHERE ${clauses.join(' AND ')}`;
+  const page = Math.max(1, Number(query.page) || 1);
+  const limit = Math.min(12, Math.max(1, Number(query.limit) || 12));
+  const offset = (page - 1) * limit;
+
+  const countRow = await db.queryOne<{ c: string | number }>(
+    `SELECT COUNT(*) AS c FROM stock_items ${where}`,
+    params
+  );
+  const total = Number(countRow?.c || 0);
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+
+  const { rows: items } = await db.query<Record<string, unknown>>(
+    `SELECT id, item_code, account_type, label, rank_info, skins_count, champions_count, price, preview_image, note, created_at
+     FROM stock_items
+     ${where}
+     ORDER BY ${orderBy}
+     LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+    [...params, limit, offset]
+  );
+
+  return { items, total, page, limit, totalPages };
+}
+
 app.get('/api/store/products/:slug', async (req: Request, res: Response) => {
   const slug = String(req.params.slug || '');
   const matchedTier = LOG_PRICE_TIERS.find((t) => t.slug === slug);
@@ -694,12 +747,14 @@ app.get('/api/store/products/:slug', async (req: Request, res: Response) => {
     if (!master) {
       return res.status(404).json({ error: 'Không tìm thấy mục Acc Liên Quân LOG.' });
     }
-    const { rows: items } = await db.query<Record<string, unknown>>(
-      `SELECT id, item_code, account_type, label, rank_info, skins_count, champions_count, price, preview_image, note, created_at
-       FROM stock_items
-       WHERE product_id = $1 AND status = 'available' AND price BETWEEN $2 AND $3
-       ORDER BY id DESC`,
+    const tierCountRow = await db.queryOne<{ c: string | number }>(
+      `SELECT COUNT(*) AS c FROM stock_items WHERE product_id = $1 AND status = 'available' AND price BETWEEN $2 AND $3`,
       [master.id, matchedTier.min, matchedTier.max]
+    );
+    const paged = await queryStoreProductItems(
+      [`product_id = $1`, `status = 'available'`, `price BETWEEN $2 AND $3`],
+      [Number(master.id), matchedTier.min, matchedTier.max],
+      req.query as Record<string, unknown>
     );
 
     return res.json({
@@ -710,9 +765,9 @@ app.get('/api/store/products/:slug', async (req: Request, res: Response) => {
         price: matchedTier.displayPrice,
         badge_text: matchedTier.badge_text,
         description: matchedTier.description,
-        available_stock: items.length,
+        available_stock: Number(tierCountRow?.c || 0),
       },
-      items,
+      ...paged,
     });
   }
 
@@ -729,17 +784,15 @@ app.get('/api/store/products/:slug', async (req: Request, res: Response) => {
     return res.status(404).json({ error: 'Không tìm thấy sản phẩm.' });
   }
 
-  const { rows: items } = await db.query<Record<string, unknown>>(
-    `SELECT id, item_code, account_type, label, rank_info, skins_count, champions_count, price, preview_image, note, created_at
-     FROM stock_items
-     WHERE product_id = $1 AND status = 'available'
-     ORDER BY id DESC`,
-    [product.id]
+  const paged = await queryStoreProductItems(
+    [`product_id = $1`, `status = 'available'`],
+    [Number(product.id)],
+    req.query as Record<string, unknown>
   );
 
   res.json({
     product: { ...product, available_stock: Number(product.available_stock || 0) },
-    items,
+    ...paged,
   });
 });
 
@@ -1645,30 +1698,90 @@ app.delete('/api/admin/products/:id', requireAdmin, async (req: Request, res: Re
   res.json({ ok: true });
 });
 
-// Stock Management (Full 5 fields: tài khoản|mật khẩu, ảnh, loại [reg, log, tui_mu], giá, Ghi chú)
-app.get('/api/admin/stock/:productId', requireAdmin, async (req: Request, res: Response) => {
-  const pid = Number(req.params.productId);
-  const { rows: items } = await db.query<Record<string, unknown>>(
-    pid > 0
-      ? `SELECT s.*, p.name AS product_name, u.username AS seller_username
-         FROM stock_items s
-         JOIN products p ON p.id = s.product_id
-         LEFT JOIN users u ON u.id = s.seller_id
-         WHERE s.product_id = $1 ORDER BY s.id DESC`
-      : `SELECT s.*, p.name AS product_name, u.username AS seller_username
-         FROM stock_items s
-         JOIN products p ON p.id = s.product_id
-         LEFT JOIN users u ON u.id = s.seller_id
-         ORDER BY s.id DESC`,
-    pid > 0 ? [pid] : []
+async function queryPaginatedStock(opts: {
+  productId?: number;
+  sellerId?: number;
+  accountType?: string;
+  checkStatus?: string;
+  q?: string;
+  page?: number;
+  limit?: number;
+}) {
+  const page = Math.max(1, Number(opts.page) || 1);
+  const limit = Math.min(100, Math.max(1, Number(opts.limit) || 30));
+  const offset = (page - 1) * limit;
+
+  const clauses: string[] = [];
+  const params: Array<string | number> = [];
+
+  if (opts.productId && opts.productId > 0) {
+    params.push(opts.productId);
+    clauses.push(`s.product_id = $${params.length}`);
+  }
+  if (opts.sellerId && opts.sellerId > 0) {
+    params.push(opts.sellerId);
+    clauses.push(`s.seller_id = $${params.length}`);
+  }
+  if (opts.accountType && ['reg', 'log', 'tui_mu'].includes(opts.accountType)) {
+    params.push(opts.accountType);
+    clauses.push(`s.account_type = $${params.length}`);
+  }
+  if (opts.checkStatus === 'UNCHECKED') {
+    clauses.push(`(s.check_status = '' OR s.check_status IS NULL)`);
+  } else if (opts.checkStatus) {
+    params.push(opts.checkStatus);
+    clauses.push(`s.check_status = $${params.length}`);
+  }
+  const search = String(opts.q || '').trim();
+  if (search) {
+    params.push(`%${search}%`);
+    const p = `$${params.length}`;
+    clauses.push(`(s.item_code ILIKE ${p} OR s.note ILIKE ${p} OR s.check_message ILIKE ${p})`);
+  }
+
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const countRow = await db.queryOne<{ c: string | number }>(
+    `SELECT COUNT(*) AS c FROM stock_items s ${where}`,
+    params
   );
-  res.json({
+  const total = Number(countRow?.c || 0);
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+
+  const { rows: items } = await db.query<Record<string, unknown>>(
+    `SELECT s.*, p.name AS product_name, u.username AS seller_username
+     FROM stock_items s
+     JOIN products p ON p.id = s.product_id
+     LEFT JOIN users u ON u.id = s.seller_id
+     ${where}
+     ORDER BY s.id DESC
+     LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+    [...params, limit, offset]
+  );
+
+  return {
     items: items.map((i) => ({
       ...i,
       data_plain: decryptSensitive(String(i.data_enc)),
       data_enc: undefined,
     })),
+    total,
+    page,
+    limit,
+    totalPages,
+  };
+}
+
+// Stock Management (Full 5 fields: tài khoản|mật khẩu, ảnh, loại [reg, log, tui_mu], giá, Ghi chú)
+app.get('/api/admin/stock/:productId', requireAdmin, async (req: Request, res: Response) => {
+  const result = await queryPaginatedStock({
+    productId: Number(req.params.productId),
+    accountType: String(req.query.accountType || ''),
+    checkStatus: String(req.query.checkStatus || ''),
+    q: String(req.query.q || ''),
+    page: Number(req.query.page || 1),
+    limit: Number(req.query.limit || 30),
   });
+  res.json(result);
 });
 
 app.post('/api/admin/stock/create', requireAdmin, async (req: Request, res: Response) => {
@@ -2664,21 +2777,15 @@ app.get('/api/ctv/overview', requireCtv, async (req: Request, res: Response) => 
 });
 
 app.get('/api/ctv/stock', requireCtv, async (req: Request, res: Response) => {
-  const { rows: items } = await db.query<Record<string, unknown>>(
-    `SELECT s.*, p.name AS product_name
-     FROM stock_items s
-     JOIN products p ON p.id = s.product_id
-     WHERE s.seller_id = $1
-     ORDER BY s.id DESC`,
-    [req.user!.id]
-  );
-  res.json({
-    items: items.map((i) => ({
-      ...i,
-      data_plain: decryptSensitive(String(i.data_enc)),
-      data_enc: undefined,
-    })),
+  const result = await queryPaginatedStock({
+    sellerId: req.user!.id,
+    accountType: String(req.query.accountType || ''),
+    checkStatus: String(req.query.checkStatus || ''),
+    q: String(req.query.q || ''),
+    page: Number(req.query.page || 1),
+    limit: Number(req.query.limit || 30),
   });
+  res.json(result);
 });
 
 async function validateCtvStockProduct(productId: number, accountType: string): Promise<string | null> {
