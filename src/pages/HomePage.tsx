@@ -412,7 +412,8 @@ export const HomePage: React.FC = () => {
                             <div className="text-xs font-body font-bold">
                               {isServiceOrItem ? (
                                 <span className="text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1">
-                                  <CheckCircle className="w-3.5 h-3.5" /> Đang nhận đơn ({product.sold_count} đã bán)
+                                  <CheckCircle className="w-3.5 h-3.5" /> Đang nhận đơn ({product.sold_count}{' '}
+                                  {product.type === 'service' ? 'đã làm' : 'đã bán'})
                                 </span>
                               ) : isOutOfStock ? (
                                 <span className="text-red-600 dark:text-red-400">

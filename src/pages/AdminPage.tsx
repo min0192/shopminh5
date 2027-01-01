@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Navigate, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
   FolderKanban,
@@ -37,7 +37,6 @@ import {
 } from 'lucide-react';
 import { apiFetch, formatVnd } from '../lib/api';
 import { useApp } from '../context/AppContext';
-import { TurnstileWidget } from '../components/TurnstileWidget';
 import { Pagination } from '../components/Pagination';
 import { StockDetailModal, type StockDetailItem } from '../components/StockDetailModal';
 
@@ -69,19 +68,12 @@ const TABS: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
 ];
 
 export const AdminPage: React.FC = () => {
-  const { user, refreshAuth, pushToast, refreshSettings, themeConfig, updateThemeConfig, logout, turnstileSiteKey } = useApp();
+  const { user, authReady, pushToast, refreshSettings, themeConfig, updateThemeConfig, logout } = useApp();
   const navigate = useNavigate();
 
   const [tab, setTab] = useState<AdminTab>('overview');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
-
-  // Admin Login Form (for direct /admin access when unauthenticated)
-  const [loginUser, setLoginUser] = useState('');
-  const [loginPass, setLoginPass] = useState('');
-  const [loginErr, setLoginErr] = useState('');
-  const [turnstileToken, setTurnstileToken] = useState('');
-  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
 
   // Overview state
   const [overview, setOverview] = useState<{
@@ -444,120 +436,12 @@ export const AdminPage: React.FC = () => {
     }
   }
 
-  // Dedicated Admin Login Screen if not logged in
-  if (!user) {
-    return (
-      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4 font-body">
-        <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-6 sm:p-8 space-y-5 text-white">
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-blue-600 to-violet-600 flex items-center justify-center shadow-lg">
-              <Shield className="w-6 h-6" />
-            </div>
-            <div>
-              <h1 className="text-xl font-extrabold font-nav uppercase">CỔNG QUẢN TRỊ ADMIN</h1>
-              <p className="text-xs text-slate-400">Giao diện quản trị độc lập • Phân quyền vai trò</p>
-            </div>
-          </div>
-
-          {loginErr && (
-            <div className="p-3 rounded-xl bg-red-950/70 border border-red-700 text-red-300 text-xs font-semibold">
-              {loginErr}
-            </div>
-          )}
-
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setLoginErr('');
-              try {
-                const res = await apiFetch<{ user: { role: string } }>('/api/auth/login', {
-                  method: 'POST',
-                  body: JSON.stringify({ username: loginUser, password: loginPass, turnstileToken }),
-                });
-                await refreshAuth();
-                if (res.user.role === 'ctv') {
-                  navigate('/ctv', { replace: true });
-                } else if (res.user.role !== 'admin') {
-                  navigate('/home', { replace: true });
-                }
-              } catch (err) {
-                setLoginErr(err instanceof Error ? err.message : 'Đăng nhập thất bại.');
-                setTurnstileToken('');
-                setTurnstileResetKey((k) => k + 1);
-              }
-            }}
-            className="space-y-3.5"
-          >
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1">Tài khoản Admin</label>
-              <input
-                type="text"
-                required
-                value={loginUser}
-                onChange={(e) => setLoginUser(e.target.value)}
-                placeholder="admin"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-blue-500"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1">Mật khẩu</label>
-              <input
-                type="password"
-                required
-                value={loginPass}
-                onChange={(e) => setLoginPass(e.target.value)}
-                placeholder="••••••••"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-blue-500"
-              />
-            </div>
-            <TurnstileWidget
-              siteKey={turnstileSiteKey}
-              action="login"
-              theme="dark"
-              resetKey={turnstileResetKey}
-              onTokenChange={setTurnstileToken}
-            />
-            <button
-              type="submit"
-              className="w-full py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 font-bold text-sm shadow-lg hover:brightness-110 cursor-pointer"
-            >
-              ĐĂNG NHẬP QUẢN TRỊ
-            </button>
-          </form>
-
-          <div className="flex items-center justify-end pt-2 border-t border-slate-800 text-xs">
-            <button
-              type="button"
-              onClick={() => navigate('/home')}
-              className="text-slate-400 hover:text-white cursor-pointer"
-            >
-              ← Về trang bán hàng
-            </button>
-          </div>
-        </div>
-      </div>
-    );
+  // Require authenticated Admin role; otherwise redirect 100% to /home
+  if (!authReady) {
+    return null;
   }
-
-  // Role Guard: Non-admin cannot access /admin
-  if (user.role !== 'admin') {
-    return (
-      <div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex items-center justify-center p-4 font-body">
-        <div className="bg-white dark:bg-slate-800 rounded-2xl p-8 text-center space-y-4 border border-red-300 max-w-md w-full shadow-xl">
-          <h2 className="text-xl font-bold text-red-600">403 — KHÔNG CÓ QUYỀN TRUY CẬP</h2>
-          <p className="text-sm text-slate-500">
-            Tài khoản <strong>{user.username}</strong> thuộc quyền Khách hàng, chỉ Quản trị viên mới được truy cập trang Admin.
-          </p>
-          <button
-            type="button"
-            onClick={() => navigate('/home', { replace: true })}
-            className="px-6 py-2.5 rounded-xl bg-[var(--primary-color)] text-white font-bold text-sm cursor-pointer"
-          >
-            Quay về Trang Chủ Shop
-          </button>
-        </div>
-      </div>
-    );
+  if (!user || user.role !== 'admin') {
+    return <Navigate to="/home" replace />;
   }
 
   const displayedStock = stockItems;

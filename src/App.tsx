@@ -56,15 +56,67 @@ function StorefrontRoutes() {
   );
 }
 
+function RoleGuard({
+  allowedRole,
+  children,
+}: {
+  allowedRole: 'admin' | 'ctv';
+  children: React.ReactNode;
+}) {
+  const { user, authReady } = useApp();
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex items-center justify-center text-xs font-body text-slate-500">
+        Đang kiểm tra phiên đăng nhập...
+      </div>
+    );
+  }
+
+  if (!user || user.role !== allowedRole) {
+    return <Navigate to="/home" replace />;
+  }
+
+  return <>{children}</>;
+}
+
 export function App() {
   return (
     <BrowserRouter>
       <AppProvider>
         <Routes>
-          <Route path="/admin" element={<AdminPage />} />
-          <Route path="/admin/*" element={<AdminPage />} />
-          <Route path="/ctv" element={<CtvPage />} />
-          <Route path="/ctv/*" element={<CtvPage />} />
+          <Route
+            path="/admin"
+            element={
+              <RoleGuard allowedRole="admin">
+                <AdminPage />
+              </RoleGuard>
+            }
+          />
+          <Route
+            path="/admin/*"
+            element={
+              <RoleGuard allowedRole="admin">
+                <AdminPage />
+              </RoleGuard>
+            }
+          />
+          <Route
+            path="/ctv"
+            element={
+              <RoleGuard allowedRole="ctv">
+                <CtvPage />
+              </RoleGuard>
+            }
+          />
+          <Route
+            path="/ctv/*"
+            element={
+              <RoleGuard allowedRole="ctv">
+                <CtvPage />
+              </RoleGuard>
+            }
+          />
           <Route path="/*" element={<StorefrontRoutes />} />
         </Routes>
       </AppProvider>

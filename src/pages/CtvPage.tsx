@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Navigate, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
   Database,
@@ -23,7 +23,6 @@ import {
 } from 'lucide-react';
 import { apiFetch, formatVnd } from '../lib/api';
 import { useApp } from '../context/AppContext';
-import { TurnstileWidget } from '../components/TurnstileWidget';
 import { Pagination } from '../components/Pagination';
 import { StockDetailModal, type StockDetailItem } from '../components/StockDetailModal';
 
@@ -36,19 +35,12 @@ const CTV_TABS: Array<{ id: CtvTab; label: string; icon: React.ReactNode }> = [
 ];
 
 export const CtvPage: React.FC = () => {
-  const { user, refreshAuth, pushToast, themeConfig, updateThemeConfig, logout, turnstileSiteKey } = useApp();
+  const { user, authReady, pushToast, themeConfig, updateThemeConfig, logout } = useApp();
   const navigate = useNavigate();
 
   const [tab, setTab] = useState<CtvTab>('overview');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
-
-  // CTV Login
-  const [loginUser, setLoginUser] = useState('');
-  const [loginPass, setLoginPass] = useState('');
-  const [loginErr, setLoginErr] = useState('');
-  const [turnstileToken, setTurnstileToken] = useState('');
-  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
 
   // Overview state
   const [overview, setOverview] = useState<{
@@ -240,118 +232,12 @@ export const CtvPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, user]);
 
-  // Dedicated CTV Login screen
-  if (!user) {
-    return (
-      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4 font-body">
-        <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-6 sm:p-8 space-y-5 text-white">
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center shadow-lg">
-              <Briefcase className="w-6 h-6" />
-            </div>
-            <div>
-              <h1 className="text-xl font-extrabold font-nav uppercase">CỔNG CỘNG TÁC VIÊN</h1>
-              <p className="text-xs text-slate-400">Đăng acc LOG / REG & Theo dõi doanh số</p>
-            </div>
-          </div>
-
-          {loginErr && (
-            <div className="p-3 rounded-xl bg-red-950/70 border border-red-700 text-red-300 text-xs font-semibold">
-              {loginErr}
-            </div>
-          )}
-
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setLoginErr('');
-              try {
-                const res = await apiFetch<{ user: { role: string } }>('/api/auth/login', {
-                  method: 'POST',
-                  body: JSON.stringify({ username: loginUser, password: loginPass, turnstileToken }),
-                });
-                await refreshAuth();
-                if (res.user.role === 'admin') {
-                  navigate('/admin', { replace: true });
-                } else if (res.user.role !== 'ctv') {
-                  navigate('/home', { replace: true });
-                }
-              } catch (err) {
-                setLoginErr(err instanceof Error ? err.message : 'Đăng nhập thất bại.');
-                setTurnstileToken('');
-                setTurnstileResetKey((k) => k + 1);
-              }
-            }}
-            className="space-y-3.5"
-          >
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1">Tài khoản CTV</label>
-              <input
-                type="text"
-                required
-                value={loginUser}
-                onChange={(e) => setLoginUser(e.target.value)}
-                placeholder="ctv_username"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-emerald-500"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1">Mật khẩu</label>
-              <input
-                type="password"
-                required
-                value={loginPass}
-                onChange={(e) => setLoginPass(e.target.value)}
-                placeholder="••••••••"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-emerald-500"
-              />
-            </div>
-            <TurnstileWidget
-              siteKey={turnstileSiteKey}
-              action="login"
-              theme="dark"
-              resetKey={turnstileResetKey}
-              onTokenChange={setTurnstileToken}
-            />
-            <button
-              type="submit"
-              className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:brightness-110 font-bold text-sm cursor-pointer shadow-lg"
-            >
-              ĐĂNG NHẬP CỔNG CTV
-            </button>
-          </form>
-
-          <button
-            type="button"
-            onClick={() => navigate('/home')}
-            className="w-full text-center text-xs text-slate-400 hover:text-white cursor-pointer"
-          >
-            ← Quay lại trang bán hàng
-          </button>
-        </div>
-      </div>
-    );
+  // Require authenticated CTV role; otherwise redirect 100% to /home
+  if (!authReady) {
+    return null;
   }
-
-  if (user.role !== 'ctv') {
-    return (
-      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-6 text-white font-body">
-        <div className="max-w-md w-full bg-slate-900 border border-red-800 rounded-2xl p-6 text-center space-y-4">
-          <Briefcase className="w-12 h-12 text-amber-400 mx-auto" />
-          <h2 className="text-lg font-extrabold font-nav">KHÔNG CÓ QUYỀN TRUY CẬP CỔNG CTV</h2>
-          <p className="text-xs text-slate-400">
-            Tài khoản <b>{user.username}</b> có vai trò <b>{user.role}</b>, không thuộc quyền Cộng tác viên.
-          </p>
-          <button
-            type="button"
-            onClick={() => navigate(user.role === 'admin' ? '/admin' : '/home', { replace: true })}
-            className="px-5 py-2.5 rounded-xl bg-blue-600 font-bold text-xs cursor-pointer"
-          >
-            Quay về trang đúng quyền
-          </button>
-        </div>
-      </div>
-    );
+  if (!user || user.role !== 'ctv') {
+    return <Navigate to="/home" replace />;
   }
 
   const allowedProducts = overview?.allowedProducts || [];

@@ -35,6 +35,7 @@ export interface ToastMessage {
 
 interface AppContextValue {
   user: User | null;
+  authReady: boolean;
   settings: Record<string, string>;
   turnstileSiteKey: string;
   loading: boolean;
@@ -68,6 +69,7 @@ const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [settings, setSettings] = useState<Record<string, string>>({});
   const [turnstileSiteKey, setTurnstileSiteKey] = useState<string>('');
   const [loading, setLoading] = useState(false);
@@ -96,6 +98,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setUser(res.user);
     } catch {
       setUser(null);
+    } finally {
+      setAuthReady(true);
     }
   }, []);
 
@@ -158,6 +162,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     <AppContext.Provider
       value={{
         user,
+        authReady,
         settings,
         turnstileSiteKey,
         loading,

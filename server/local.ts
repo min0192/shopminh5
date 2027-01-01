@@ -30,6 +30,12 @@ if (DIST_DIR) {
   app.use(express.static(DIST_DIR, { dotfiles: 'allow' }));
   app.get('/{*splat}', (req: Request, res: Response, next: NextFunction) => {
     if (req.path.startsWith('/api')) return next();
+    if ((req.path === '/admin' || req.path.startsWith('/admin/')) && req.user?.role !== 'admin') {
+      return res.redirect(302, '/home');
+    }
+    if ((req.path === '/ctv' || req.path.startsWith('/ctv/')) && req.user?.role !== 'ctv') {
+      return res.redirect(302, '/home');
+    }
     res.sendFile('index.html', { root: DIST_DIR, dotfiles: 'allow' });
   });
 }

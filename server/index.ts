@@ -638,12 +638,19 @@ app.get('/api/store/home', async (_req: Request, res: Response) => {
     logStockRows = resStock.rows;
   }
 
+  const getDisplaySoldCount = (slug: string, realSold: number): number => {
+    const digest = crypto.createHash('sha256').update(`shopminh5:sold:${slug}`).digest();
+    const seededBase = 100 + (digest.readUInt32BE(0) % 351); // 100..450
+    return Math.min(500, seededBase + Math.max(0, Number(realSold) || 0));
+  };
+
   const groups = groupsRaw.map((g) => {
     const expandedProducts: Array<Record<string, unknown>> = [];
     for (const p of productsRaw.filter((item) => item.group_id === g.id)) {
       if (masterLogProduct && p.id === masterLogProduct.id) {
         for (const tier of LOG_PRICE_TIERS) {
           const inTier = logStockRows.filter((s) => s.price >= tier.min && s.price <= tier.max);
+          const realSold = inTier.filter((s) => s.status === 'sold').length;
           expandedProducts.push({
             ...p,
             name: tier.name,
@@ -654,11 +661,15 @@ app.get('/api/store/home', async (_req: Request, res: Response) => {
             badge_text: tier.badge_text,
             description: tier.description,
             available_stock: inTier.filter((s) => s.status === 'available').length,
-            sold_count: inTier.filter((s) => s.status === 'sold').length,
+            sold_count: getDisplaySoldCount(tier.slug, realSold),
           });
         }
       } else {
-        expandedProducts.push({ ...p, available_stock: Number(p.available_stock) });
+        expandedProducts.push({
+          ...p,
+          available_stock: Number(p.available_stock),
+          sold_count: getDisplaySoldCount(p.slug, Number(p.sold_count || 0)),
+        });
       }
     }
 
