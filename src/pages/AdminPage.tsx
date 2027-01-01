@@ -919,17 +919,21 @@ export const AdminPage: React.FC = () => {
                       onChange={(e) => setNewProd({ ...newProd, name: e.target.value })}
                       className="col-span-2 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                     />
-                    <input
-                      type="number"
-                      placeholder="Giá mặc định"
-                      value={newProd.price}
-                      onChange={(e) => setNewProd({ ...newProd, price: Number(e.target.value) })}
-                      className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                    />
+                    {newProd.type !== 'account_select' && (
+                      <input
+                        type="number"
+                        placeholder="Giá bán (VNĐ)"
+                        value={newProd.price}
+                        onChange={(e) => setNewProd({ ...newProd, price: Number(e.target.value) })}
+                        className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                      />
+                    )}
                     <select
                       value={newProd.type}
                       onChange={(e) => setNewProd({ ...newProd, type: e.target.value })}
-                      className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                      className={`${
+                        newProd.type === 'account_select' ? 'col-span-2' : ''
+                      } px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800`}
                     >
                       <option value="account_select">Tài khoản tự chọn</option>
                       <option value="blind_bag">Túi mù ngẫu nhiên</option>
@@ -968,7 +972,10 @@ export const AdminPage: React.FC = () => {
                       if (!newProd.name.trim()) return;
                       await apiFetch('/api/admin/products', {
                         method: 'POST',
-                        body: JSON.stringify(newProd),
+                        body: JSON.stringify({
+                          ...newProd,
+                          price: newProd.type === 'account_select' ? 0 : newProd.price,
+                        }),
                       });
                       setNewProd({ ...newProd, name: '' });
                       pushToast('success', 'Đã thêm sản phẩm!');
@@ -988,7 +995,6 @@ export const AdminPage: React.FC = () => {
                       <th className="px-4 py-3">Sản phẩm</th>
                       <th className="px-4 py-3">Nhóm</th>
                       <th className="px-4 py-3">Loại</th>
-                      <th className="px-4 py-3">Giá</th>
                       <th className="px-4 py-3">Kho (Còn/Bán)</th>
                       <th className="px-4 py-3">Thao tác</th>
                     </tr>
@@ -1011,7 +1017,6 @@ export const AdminPage: React.FC = () => {
                         </td>
                         <td className="px-4 py-3 text-xs">{p.group_name}</td>
                         <td className="px-4 py-3 text-xs uppercase font-semibold">{p.account_type_default}</td>
-                        <td className="px-4 py-3 font-bold text-blue-600">{formatVnd(p.price)}</td>
                         <td className="px-4 py-3 text-xs">
                           <span className="text-emerald-600 font-bold">{p.available_stock}</span> / {p.sold_stock}
                         </td>
