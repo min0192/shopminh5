@@ -9,6 +9,7 @@ import {
   Users,
   KeyRound,
   Headphones,
+  ImagePlus,
   CheckCircle,
 } from 'lucide-react';
 import { apiFetch, formatRelativeTime, formatVnd } from '../lib/api';
@@ -292,8 +293,8 @@ export const HomePage: React.FC = () => {
         </div>
       </section>
 
-      {/* 6. Các nút nhanh (3 Pin Cards) */}
-      <section className="grid grid-cols-3 gap-3 sm:gap-5 max-w-3xl mx-auto">
+      {/* 6. Các nút nhanh (4 Pin Cards) */}
+      <section className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-5 max-w-4xl mx-auto">
         <a
           href={settings.community_link || 'https://zalo.me/g/jvtrmm973'}
           target="_blank"
@@ -319,6 +320,20 @@ export const HomePage: React.FC = () => {
           </div>
           <span className="text-xs sm:text-sm font-bold uppercase text-slate-700 dark:text-slate-200">
             Đổi Mật Khẩu Acc
+          </span>
+        </a>
+
+        <a
+          href={settings.collage_link || 'https://shoptmin.com/'}
+          target="_blank"
+          rel="noreferrer"
+          className="pin-card bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-3 flex flex-col items-center justify-center gap-2 text-center shadow-sm"
+        >
+          <div className="pin-img w-12 h-12 rounded-xl bg-gradient-to-br from-fuchsia-500 to-rose-600 text-white flex items-center justify-center shadow">
+            <ImagePlus className="w-6 h-6" />
+          </div>
+          <span className="text-xs sm:text-sm font-bold uppercase text-slate-700 dark:text-slate-200">
+            Ghép Ảnh 50 Đ
           </span>
         </a>
 

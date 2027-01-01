@@ -81,6 +81,7 @@ export async function seedIfEmpty(): Promise<void> {
     facebook_link: 'https://www.facebook.com/tuanminh02.gdtg',
     community_link: 'https://zalo.me/g/jvtrmm973',
     change_pass_guide_link: 'https://account.garena.com/',
+    collage_link: 'https://shoptmin.com/',
     bank_name: 'Ngân hàng TMCP Quân đội (MB Bank)',
     bank_bin: '970422',
     bank_account_no: '780192',
@@ -224,6 +225,7 @@ export async function seedIfEmpty(): Promise<void> {
     desc: '100% tài khoản trắng thông tin, đổi được mật khẩu ngay lập tức. Nhận ngẫu nhiên hoặc xem chi tiết từng túi.',
     sold: 0,
     sort: 1,
+    active: 0,
   });
 
   await insertProduct({
@@ -241,6 +243,7 @@ export async function seedIfEmpty(): Promise<void> {
     desc: 'Túi mù hạng cao cấp, cam kết nhiều skin hiếm, đổi được mật khẩu.',
     sold: 0,
     sort: 2,
+    active: 0,
   });
 
   await insertProduct({
@@ -258,7 +261,7 @@ export async function seedIfEmpty(): Promise<void> {
     desc: 'Dịch vụ cày rank an toàn không dùng phần mềm thứ 3. Hoàn thành trong 24h - 48h.',
     sold: 0,
     sort: 1,
-    active: 0,
+    active: 1,
   });
 
   await insertProduct({
@@ -276,6 +279,6 @@ export async function seedIfEmpty(): Promise<void> {
     desc: 'Nạp vật phẩm chính hãng qua UID, an toàn tuyệt đối.',
     sold: 0,
     sort: 2,
-    active: 0,
+    active: 1,
   });
 }

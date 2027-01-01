@@ -2874,6 +2874,7 @@ export const AdminPage: React.FC = () => {
                     { key: 'facebook_link', label: 'Link Facebook' },
                     { key: 'community_link', label: 'Link Box săn acc đẹp' },
                     { key: 'change_pass_guide_link', label: 'Link Đổi mật khẩu acc' },
+                    { key: 'collage_link', label: 'Link Ghép ảnh 50 đ' },
                     { key: 'support_hours', label: 'Giờ hỗ trợ' },
                     { key: 'bank_name', label: 'Tên Ngân hàng nhận tiền' },
                     { key: 'bank_bin', label: 'Mã BIN VietQR (MB Bank: 970422, VIB: 970441)' },
