@@ -51,8 +51,7 @@ export const ProductDetailPage: React.FC = () => {
   const [items, setItems] = useState<AccountCardData[]>([]);
   const [error, setError] = useState('');
 
-  // Image 2 Filter Bar states + server pagination
-  const [priceFilter, setPriceFilter] = useState('all');
+  // Filter Bar states + server pagination
   const [sortBy, setSortBy] = useState('default');
   const [searchInput, setSearchInput] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
@@ -71,7 +70,6 @@ export const ProductDetailPage: React.FC = () => {
 
   async function loadProduct(opts?: {
     page?: number;
-    priceFilter?: string;
     sort?: string;
     q?: string;
   }) {
@@ -79,14 +77,12 @@ export const ProductDetailPage: React.FC = () => {
     setLoading(true);
     setError('');
     const targetPage = opts?.page ?? page;
-    const pf = opts?.priceFilter ?? priceFilter;
     const sort = opts?.sort ?? sortBy;
     const q = opts?.q ?? appliedSearch;
 
     const params = new URLSearchParams();
     params.set('page', String(targetPage));
     params.set('limit', '12');
-    if (pf && pf !== 'all') params.set('priceFilter', pf);
     if (sort && sort !== 'default') params.set('sort', sort);
     if (q.trim()) params.set('q', q.trim());
 
@@ -111,8 +107,11 @@ export const ProductDetailPage: React.FC = () => {
   }
 
   useEffect(() => {
+    setSortBy('default');
+    setSearchInput('');
+    setAppliedSearch('');
     setPage(1);
-    loadProduct({ page: 1 });
+    loadProduct({ sort: 'default', q: '', page: 1 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slug]);
 
@@ -282,32 +281,10 @@ export const ProductDetailPage: React.FC = () => {
         </div>
       ) : (
         <>
-          {/* Image 2 Filter Bar */}
+          {/* Filter Bar */}
           <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 p-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
-              <div className="lg:col-span-3">
-                <label className="block text-[11px] font-bold uppercase text-emerald-600 mb-1">
-                  🏷️ Mức Giá
-                </label>
-                <select
-                  value={priceFilter}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setPriceFilter(val);
-                    setPage(1);
-                    loadProduct({ priceFilter: val, page: 1 });
-                  }}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-sm"
-                >
-                  <option value="all">Tất cả</option>
-                  <option value="under_500k">Dưới 500.000 ₫</option>
-                  <option value="500k_2m">500.000 ₫ - 2.000.000 ₫</option>
-                  <option value="2m_5m">2.000.000 ₫ - 5.000.000 ₫</option>
-                  <option value="over_5m">Trên 5.000.000 ₫</option>
-                </select>
-              </div>
-
-              <div className="lg:col-span-3">
+              <div className="lg:col-span-4">
                 <label className="block text-[11px] font-bold uppercase text-blue-600 mb-1">
                   ⇅ Sắp Xếp
                 </label>
@@ -328,7 +305,7 @@ export const ProductDetailPage: React.FC = () => {
                 </select>
               </div>
 
-              <div className="lg:col-span-4">
+              <div className="lg:col-span-6">
                 <label className="block text-[11px] font-bold uppercase text-violet-600 mb-1">
                   🔍 Tìm Kiếm
                 </label>
@@ -363,12 +340,11 @@ export const ProductDetailPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    setPriceFilter('all');
                     setSortBy('default');
                     setSearchInput('');
                     setAppliedSearch('');
                     setPage(1);
-                    loadProduct({ priceFilter: 'all', sort: 'default', q: '', page: 1 });
+                    loadProduct({ sort: 'default', q: '', page: 1 });
                   }}
                   className="py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700 font-bold text-xs flex items-center justify-center gap-1 cursor-pointer"
                 >
