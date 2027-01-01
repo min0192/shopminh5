@@ -418,12 +418,6 @@ export const HomePage: React.FC = () => {
                                 </span>
                               </div>
                             )}
-                            <div className="text-xs font-body font-semibold text-slate-500 dark:text-slate-400">
-                              Giá:{' '}
-                              <span className="text-[var(--primary-color)] dark:text-blue-400 font-bold">
-                                {product.price_label || formatVnd(product.price)}
-                              </span>
-                            </div>
                             <div className="text-xs font-body font-bold">
                               {isServiceOrItem ? (
                                 <span className="text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1">
