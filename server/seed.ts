@@ -30,6 +30,29 @@ export async function seedIfEmpty(): Promise<void> {
     )
   `);
   await db.query(`
+    CREATE TABLE IF NOT EXISTS installment_accounts (
+      id SERIAL PRIMARY KEY,
+      owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      data_enc TEXT NOT NULL,
+      original_price INTEGER NOT NULL DEFAULT 0,
+      paid_amount INTEGER NOT NULL DEFAULT 0,
+      paid_percent NUMERIC(5,2) NOT NULL DEFAULT 0,
+      buyer_name TEXT NOT NULL DEFAULT '',
+      buyer_contact TEXT NOT NULL DEFAULT '',
+      due_date DATE NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'paying' CHECK (status IN ('paying', 'completed', 'overdue', 'cancelled')),
+      check_status TEXT NOT NULL DEFAULT '',
+      check_message TEXT NOT NULL DEFAULT '',
+      checked_at TIMESTAMPTZ,
+      reminded_before_1d_date DATE,
+      reminded_due_date DATE,
+      last_reminder_error TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await db.query(`
     DO $$
     BEGIN
       IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'users_role_check') THEN
@@ -95,6 +118,7 @@ export async function seedIfEmpty(): Promise<void> {
     community_link: 'https://zalo.me/g/jvtrmm973',
     change_pass_guide_link: 'https://account.garena.com/',
     collage_link: 'https://shoptmin.com/',
+    installment_notify_email: 'minh11992200@gmail.com',
     bank_name: 'Ngân hàng TMCP Quân đội (MB Bank)',
     bank_bin: '970422',
     bank_account_no: '780192',

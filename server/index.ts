@@ -4,6 +4,16 @@ import crypto from 'node:crypto';
 import { db } from './db.ts';
 import { generateRandomPassword, isEmailConfigured, sendPasswordResetEmail } from './mailer.ts';
 import {
+  checkAndSendInstallmentReminders,
+  createInstallmentRecord,
+  ensureInstallmentsTable,
+  queryInstallmentCheckIds,
+  queryPaginatedInstallments,
+  runInstallmentBatchCheck,
+  runInstallmentSingleCheck,
+  updateInstallmentRecord,
+} from './installments.ts';
+import {
   checkRateLimit,
   decryptSensitive,
   encryptSensitive,
@@ -3345,6 +3355,190 @@ app.post('/api/admin/upload', requireAdmin, async (req: Request, res: Response) 
     return res.status(500).json({ error: 'Lỗi tải ảnh lên cloud.' });
   }
 });
+
+// ---------------- INSTALLMENT ACCOUNT MANAGEMENT (Admin & CTV) ----------------
+
+function registerInstallmentRoutes(
+  prefix: string,
+  authGuard: (req: Request, res: Response, next: NextFunction) => void,
+  scopeToOwner: boolean
+) {
+  app.get(prefix, authGuard, async (req: Request, res: Response) => {
+    const ownerId = scopeToOwner
+      ? req.user!.id
+      : Number(req.query.ownerId) > 0
+      ? Number(req.query.ownerId)
+      : undefined;
+    const result = await queryPaginatedInstallments({
+      ownerId,
+      status: String(req.query.status || ''),
+      checkStatus: String(req.query.checkStatus || ''),
+      q: String(req.query.q || ''),
+      page: Number(req.query.page || 1),
+      limit: Number(req.query.limit || 20),
+    });
+    res.json(result);
+  });
+
+  app.get(`${prefix}/available-ids`, authGuard, async (req: Request, res: Response) => {
+    const ownerId = scopeToOwner ? req.user!.id : undefined;
+    const ids = await queryInstallmentCheckIds({
+      ownerId,
+      status: String(req.query.status || ''),
+      checkStatus: String(req.query.checkStatus || ''),
+      q: String(req.query.q || ''),
+    });
+    res.json({ ids, total: ids.length });
+  });
+
+  app.post(prefix, authGuard, async (req: Request, res: Response) => {
+    const {
+      credentials,
+      originalPrice,
+      paidAmount,
+      paidPercent,
+      buyerName,
+      buyerContact,
+      dueDate,
+      note,
+      status,
+    } = req.body ?? {};
+    const out = await createInstallmentRecord({
+      ownerId: req.user!.id,
+      credentials: String(credentials || ''),
+      originalPrice: Number(originalPrice),
+      paidAmount: paidAmount !== undefined && paidAmount !== '' ? Number(paidAmount) : undefined,
+      paidPercent: paidPercent !== undefined && paidPercent !== '' ? Number(paidPercent) : undefined,
+      buyerName: String(buyerName || ''),
+      buyerContact: String(buyerContact || ''),
+      dueDate: String(dueDate || ''),
+      note: String(note || ''),
+      status: status ? String(status) : undefined,
+    });
+    if (out.error) return res.status(400).json({ error: out.error });
+    if (!scopeToOwner) {
+      await logAdmin(req.user!, 'CREATE_INSTALLMENT', `#${out.id}`, `Thêm acc góp: ${String(buyerName || '')}`);
+    }
+    res.status(201).json({ ok: true, id: out.id });
+  });
+
+  app.put(`${prefix}/:id`, authGuard, async (req: Request, res: Response) => {
+    const id = Number(req.params.id);
+    const {
+      credentials,
+      originalPrice,
+      paidAmount,
+      paidPercent,
+      buyerName,
+      buyerContact,
+      dueDate,
+      note,
+      status,
+    } = req.body ?? {};
+    const out = await updateInstallmentRecord({
+      id,
+      ownerIdLimit: scopeToOwner ? req.user!.id : undefined,
+      credentials: String(credentials || ''),
+      originalPrice: Number(originalPrice),
+      paidAmount: paidAmount !== undefined && paidAmount !== '' ? Number(paidAmount) : undefined,
+      paidPercent: paidPercent !== undefined && paidPercent !== '' ? Number(paidPercent) : undefined,
+      buyerName: String(buyerName || ''),
+      buyerContact: String(buyerContact || ''),
+      dueDate: String(dueDate || ''),
+      note: String(note || ''),
+      status: status ? String(status) : undefined,
+    });
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    if (!scopeToOwner) {
+      await logAdmin(req.user!, 'UPDATE_INSTALLMENT', `#${id}`, `Cập nhật acc góp (${String(buyerName || '')})`);
+    }
+    res.json({ ok: true });
+  });
+
+  app.patch(`${prefix}/:id/complete`, authGuard, async (req: Request, res: Response) => {
+    await ensureInstallmentsTable();
+    const id = Number(req.params.id);
+    const row = await db.queryOne<{ id: number; owner_id: number; original_price: number }>(
+      `SELECT id, owner_id, original_price FROM installment_accounts WHERE id = $1`,
+      [id]
+    );
+    if (!row) return res.status(404).json({ error: 'Không tìm thấy acc góp.' });
+    if (scopeToOwner && row.owner_id !== req.user!.id) {
+      return res.status(403).json({ error: 'Bạn không có quyền thao tác acc góp này.' });
+    }
+    await db.query(
+      `UPDATE installment_accounts
+       SET paid_amount = original_price, paid_percent = 100, status = 'completed', updated_at = NOW()
+       WHERE id = $1`,
+      [id]
+    );
+    if (!scopeToOwner) {
+      await logAdmin(req.user!, 'COMPLETE_INSTALLMENT', `#${id}`, 'Đánh dấu đã góp đủ 100%');
+    }
+    res.json({ ok: true });
+  });
+
+  app.delete(`${prefix}/:id`, authGuard, async (req: Request, res: Response) => {
+    await ensureInstallmentsTable();
+    const id = Number(req.params.id);
+    const row = await db.queryOne<{ id: number; owner_id: number }>(
+      `SELECT id, owner_id FROM installment_accounts WHERE id = $1`,
+      [id]
+    );
+    if (!row) return res.status(404).json({ error: 'Không tìm thấy acc góp.' });
+    if (scopeToOwner && row.owner_id !== req.user!.id) {
+      return res.status(403).json({ error: 'Bạn không có quyền xóa acc góp này.' });
+    }
+    await db.query(`DELETE FROM installment_accounts WHERE id = $1`, [id]);
+    if (!scopeToOwner) {
+      await logAdmin(req.user!, 'DELETE_INSTALLMENT', `#${id}`, 'Xóa acc trả góp');
+    }
+    res.json({ ok: true });
+  });
+
+  app.post(`${prefix}/check-batch`, authGuard, async (req: Request, res: Response) => {
+    const batchRate = checkRateLimit(`fastcheck-batch-user:${req.user!.id}`, 15, 60 * 1000);
+    if (!batchRate.allowed) {
+      return res.status(429).json({
+        error: `Bạn chạy check hàng loạt quá nhanh. Vui lòng đợi ${batchRate.retryAfterSec} giây.`,
+      });
+    }
+    const { ids, delayMs = 2000 } = req.body ?? {};
+    const waitMs = Math.min(Math.max(Number(delayMs) || 2000, 500), 10000);
+    const out = await runInstallmentBatchCheck(
+      Array.isArray(ids) ? ids : [],
+      waitMs,
+      scopeToOwner ? req.user!.id : undefined,
+      enqueueFastCheckTask
+    );
+    res.status(out.status).json(out.body);
+  });
+
+  app.post(`${prefix}/:id/check`, authGuard, async (req: Request, res: Response) => {
+    const checkRate = checkRateLimit(`fastcheck-user:${req.user!.id}`, 20, 60 * 1000);
+    if (!checkRate.allowed) {
+      return res.status(429).json({
+        error: `Bạn check nhanh quá liên tục. Vui lòng đợi ${checkRate.retryAfterSec} giây.`,
+      });
+    }
+    const out = await runInstallmentSingleCheck(
+      Number(req.params.id),
+      scopeToOwner ? req.user!.id : undefined,
+      enqueueFastCheckTask
+    );
+    res.status(out.status).json(out.body);
+  });
+
+  app.post(`${prefix}/send-reminders`, authGuard, async (req: Request, res: Response) => {
+    const result = await checkAndSendInstallmentReminders({
+      ownerId: scopeToOwner ? req.user!.id : undefined,
+    });
+    res.json({ ok: true, ...result });
+  });
+}
+
+registerInstallmentRoutes('/api/admin/installments', requireAdmin, false);
+registerInstallmentRoutes('/api/ctv/installments', requireCtv, true);
 
 export { app };
 export default app;

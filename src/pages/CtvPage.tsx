@@ -20,18 +20,21 @@ import {
   BarChart3,
   X,
   Eye,
+  CalendarClock,
 } from 'lucide-react';
 import { apiFetch, formatVnd } from '../lib/api';
 import { runChunkedFastCheck } from '../lib/fastCheckClient';
 import { useApp } from '../context/AppContext';
 import { Pagination } from '../components/Pagination';
 import { StockDetailModal, type StockDetailItem } from '../components/StockDetailModal';
+import { InstallmentsPanel } from '../components/InstallmentsPanel';
 
-type CtvTab = 'overview' | 'stock' | 'sales';
+type CtvTab = 'overview' | 'stock' | 'installments' | 'sales';
 
 const CTV_TABS: Array<{ id: CtvTab; label: string; icon: React.ReactNode }> = [
   { id: 'overview', label: 'Thống kê doanh số', icon: <LayoutDashboard className="w-4 h-4" /> },
   { id: 'stock', label: 'Kho tài khoản (LOG/REG)', icon: <Database className="w-4 h-4" /> },
+  { id: 'installments', label: 'Quản lý góp acc', icon: <CalendarClock className="w-4 h-4" /> },
   { id: 'sales', label: 'Lịch sử đã bán', icon: <ShoppingBag className="w-4 h-4" /> },
 ];
 
@@ -1304,6 +1307,9 @@ export const CtvPage: React.FC = () => {
               </table>
             </div>
           )}
+
+          {/* 4. INSTALLMENTS */}
+          {tab === 'installments' && <InstallmentsPanel role="ctv" pushToast={pushToast} />}
           </div>
         </main>
       </div>

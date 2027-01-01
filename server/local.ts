@@ -2,6 +2,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { app } from './index.ts';
+import { checkAndSendInstallmentReminders } from './installments.ts';
 import { seedIfEmpty } from './seed.ts';
 
 // Load local .env if present (skipped cleanly on Render where env vars are injected)
@@ -45,6 +46,17 @@ seedIfEmpty()
     app.listen(PORT, () => {
       console.log(`Server listening on http://localhost:${PORT}`);
     });
+    // Kiểm tra và gửi email nhắc hạn góp (trước 1 ngày & đúng ngày hạn) sau khi khởi động và định kỳ mỗi 15 phút
+    setTimeout(() => {
+      checkAndSendInstallmentReminders().catch((err) =>
+        console.error('Installment reminder sweep error:', err)
+      );
+    }, 10_000);
+    setInterval(() => {
+      checkAndSendInstallmentReminders().catch((err) =>
+        console.error('Installment reminder sweep error:', err)
+      );
+    }, 15 * 60 * 1000);
   })
   .catch((err) => {
     console.error('Failed to initialize PostgreSQL database:', err);

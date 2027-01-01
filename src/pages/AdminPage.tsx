@@ -34,17 +34,20 @@ import {
   KeyRound,
   Briefcase,
   Eye,
+  CalendarClock,
 } from 'lucide-react';
 import { apiFetch, formatVnd } from '../lib/api';
 import { runChunkedFastCheck } from '../lib/fastCheckClient';
 import { useApp } from '../context/AppContext';
 import { Pagination } from '../components/Pagination';
 import { StockDetailModal, type StockDetailItem } from '../components/StockDetailModal';
+import { InstallmentsPanel } from '../components/InstallmentsPanel';
 
 type AdminTab =
   | 'overview'
   | 'catalog'
   | 'stock'
+  | 'installments'
   | 'deposits'
   | 'users'
   | 'ctv_manage'
@@ -58,6 +61,7 @@ const TABS: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
   { id: 'overview', label: 'Tổng quan', icon: <LayoutDashboard className="w-4 h-4" /> },
   { id: 'catalog', label: 'Nhóm & Sản phẩm', icon: <FolderKanban className="w-4 h-4" /> },
   { id: 'stock', label: 'Kho tài khoản', icon: <Database className="w-4 h-4" /> },
+  { id: 'installments', label: 'Quản lý góp acc', icon: <CalendarClock className="w-4 h-4" /> },
   { id: 'deposits', label: 'Tổng lịch sử nạp', icon: <Wallet className="w-4 h-4" /> },
   { id: 'users', label: 'Người dùng', icon: <Users className="w-4 h-4" /> },
   { id: 'ctv_manage', label: 'Quản lý CTV', icon: <Briefcase className="w-4 h-4" /> },
@@ -3158,6 +3162,7 @@ export const AdminPage: React.FC = () => {
                     { key: 'community_link', label: 'Link Box săn acc đẹp' },
                     { key: 'change_pass_guide_link', label: 'Link Đổi mật khẩu acc' },
                     { key: 'collage_link', label: 'Link Ghép ảnh 50 đ' },
+                    { key: 'installment_notify_email', label: 'Email shop nhận nhắc hạn góp acc' },
                     { key: 'support_hours', label: 'Giờ hỗ trợ' },
                     { key: 'bank_name', label: 'Tên Ngân hàng nhận tiền' },
                     { key: 'bank_bin', label: 'Mã BIN VietQR (MB Bank: 970422, VIB: 970441)' },
@@ -3390,6 +3395,9 @@ export const AdminPage: React.FC = () => {
               </table>
             </div>
           )}
+
+          {/* 11. INSTALLMENTS */}
+          {tab === 'installments' && <InstallmentsPanel role="admin" pushToast={pushToast} />}
           </div>
         </main>
       </div>
