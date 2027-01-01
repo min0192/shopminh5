@@ -40,6 +40,7 @@ export async function seedIfEmpty(): Promise<void> {
       buyer_name TEXT NOT NULL DEFAULT '',
       buyer_contact TEXT NOT NULL DEFAULT '',
       due_date DATE NOT NULL,
+      reminder_cycle TEXT NOT NULL DEFAULT 'once' CHECK (reminder_cycle IN ('once', 'weekly', 'monthly')),
       note TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'paying' CHECK (status IN ('paying', 'completed', 'overdue', 'cancelled')),
       check_status TEXT NOT NULL DEFAULT '',
@@ -52,6 +53,7 @@ export async function seedIfEmpty(): Promise<void> {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
+  await db.query(`ALTER TABLE installment_accounts ADD COLUMN IF NOT EXISTS reminder_cycle TEXT NOT NULL DEFAULT 'once'`);
   await db.query(`
     DO $$
     BEGIN

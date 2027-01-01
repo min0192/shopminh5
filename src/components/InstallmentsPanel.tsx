@@ -6,7 +6,6 @@ import {
   Copy,
   Eye,
   Loader2,
-  Mail,
   Pencil,
   Plus,
   Search,
@@ -16,6 +15,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, formatVnd } from '../lib/api';
 import { runChunkedFastCheck } from '../lib/fastCheckClient';
+import { useApp } from '../context/AppContext';
 import { Pagination } from './Pagination';
 
 export interface InstallmentAccountDto {
@@ -32,6 +32,8 @@ export interface InstallmentAccountDto {
   buyer_name: string;
   buyer_contact: string;
   due_date: string;
+  next_due_date: string;
+  reminder_cycle: 'once' | 'weekly' | 'monthly';
   days_left: number;
   effective_status: 'paying' | 'due_soon' | 'overdue' | 'completed' | 'cancelled';
   status: 'paying' | 'completed' | 'overdue' | 'cancelled';
@@ -77,6 +79,7 @@ function formatDateVi(isoDate: string): string {
 }
 
 export const InstallmentsPanel: React.FC<InstallmentsPanelProps> = ({ role, pushToast }) => {
+  const { user } = useApp();
   const apiBase = role === 'admin' ? '/api/admin/installments' : '/api/ctv/installments';
 
   const [items, setItems] = useState<InstallmentAccountDto[]>([]);
@@ -110,6 +113,7 @@ export const InstallmentsPanel: React.FC<InstallmentsPanelProps> = ({ role, push
     buyerName: '',
     buyerContact: '',
     dueDate: '',
+    reminderCycle: 'once' as 'once' | 'weekly' | 'monthly',
     note: '',
     status: 'paying' as 'paying' | 'completed' | 'overdue' | 'cancelled',
   });
@@ -128,16 +132,16 @@ export const InstallmentsPanel: React.FC<InstallmentsPanelProps> = ({ role, push
     buyerName: string;
     buyerContact: string;
     dueDate: string;
+    reminderCycle: 'once' | 'weekly' | 'monthly';
     note: string;
     status: 'paying' | 'completed' | 'overdue' | 'cancelled';
   } | null>(null);
 
-  // Fast Check & Reminders
+  // Fast Check
   const [checkingIds, setCheckingIds] = useState<Record<number, boolean>>({});
   const [batchChecking, setBatchChecking] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{ checked: number; total: number; live: number } | null>(null);
   const stopBatchRef = useRef(false);
-  const [sendingReminders, setSendingReminders] = useState(false);
 
   async function fetchList(opts?: {
     page?: number;
@@ -192,6 +196,7 @@ export const InstallmentsPanel: React.FC<InstallmentsPanelProps> = ({ role, push
       buyerName: '',
       buyerContact: '',
       dueDate: '',
+      reminderCycle: 'once',
       note: '',
       status: 'paying',
     });
@@ -288,7 +293,8 @@ export const InstallmentsPanel: React.FC<InstallmentsPanelProps> = ({ role, push
             <Plus className="w-4 h-4" /> THÊM TÀI KHOẢN ĐANG GÓP
           </h3>
           <span className="text-[11px] text-slate-400">
-            Hệ thống tự động kiểm tra và gửi email về shop trước 1 ngày & đúng ngày hạn góp
+            Hệ thống tự động gửi email nhắc trước 1 ngày & đúng ngày hạn (theo kỳ hạn / hàng tuần / hàng tháng) về:{' '}
+            <strong className="text-slate-600 dark:text-slate-200">{user?.email || 'Chưa cập nhật email'}</strong>
           </span>
         </div>
 
@@ -379,7 +385,20 @@ export const InstallmentsPanel: React.FC<InstallmentsPanelProps> = ({ role, push
             />
           </div>
 
-          <div className="lg:col-span-3">
+          <div>
+            <label className="block font-bold mb-1">Kiểu nhắc hẹn mail</label>
+            <select
+              value={form.reminderCycle}
+              onChange={(e) => setForm({ ...form, reminderCycle: e.target.value as typeof form.reminderCycle })}
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-semibold"
+            >
+              <option value="once">1 lần theo ngày hạn</option>
+              <option value="weekly">Nhắc hẹn hàng tuần</option>
+              <option value="monthly">Nhắc hẹn hàng tháng</option>
+            </select>
+          </div>
+
+          <div className="lg:col-span-2">
             <label className="block font-bold mb-1">Ghi chú</label>
             <input
               type="text"
@@ -546,41 +565,6 @@ export const InstallmentsPanel: React.FC<InstallmentsPanelProps> = ({ role, push
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={sendingReminders}
-              onClick={async () => {
-                setSendingReminders(true);
-                try {
-                  const res = await apiFetch<{
-                    dueCandidates: number;
-                    sentCount: number;
-                    skippedUnconfigured: boolean;
-                    errors: string[];
-                  }>(`${apiBase}/send-reminders`, { method: 'POST' });
-                  if (res.skippedUnconfigured) {
-                    pushToast('error', res.errors[0] || 'Chưa cấu hình email gửi.');
-                  } else if (res.sentCount > 0) {
-                    pushToast('success', `Đã gửi ${res.sentCount} email nhắc hạn góp về shop!`);
-                    await fetchList();
-                  } else if (res.dueCandidates === 0) {
-                    pushToast('info', 'Hiện chưa có acc nào đến hạn hôm nay hoặc trước 1 ngày cần gửi mail.');
-                  } else {
-                    pushToast('error', res.errors[0] || 'Không gửi được email nhắc hạn.');
-                  }
-                } catch (err) {
-                  pushToast('error', err instanceof Error ? err.message : 'Lỗi gửi mail nhắc hạn.');
-                } finally {
-                  setSendingReminders(false);
-                }
-              }}
-              className="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-              title="Kiểm tra và gửi ngay email nhắc hạn (trước 1 ngày & đúng ngày hạn)"
-            >
-              {sendingReminders ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mail className="w-3.5 h-3.5" />}
-              {sendingReminders ? 'Đang gửi mail...' : 'Gửi mail nhắc hạn'}
-            </button>
-
-            <button
-              type="button"
               disabled={batchChecking || total === 0}
               onClick={async () => {
                 stopBatchRef.current = false;
@@ -730,11 +714,6 @@ export const InstallmentsPanel: React.FC<InstallmentsPanelProps> = ({ role, push
                       >
                         {item.data_plain}
                       </button>
-                      {role === 'admin' && item.owner_username && (
-                        <div className="text-[10px] text-slate-400 truncate">
-                          QL: {item.owner_username} ({item.owner_role.toUpperCase()})
-                        </div>
-                      )}
                     </td>
 
                     <td className="px-3 py-2.5 align-middle max-w-[140px]">
@@ -766,23 +745,41 @@ export const InstallmentsPanel: React.FC<InstallmentsPanelProps> = ({ role, push
                     </td>
 
                     <td className="px-3 py-2.5 align-middle whitespace-nowrap">
-                      <div className="font-bold">{formatDateVi(item.due_date)}</div>
-                      <div className="flex items-center gap-1 mt-0.5 flex-wrap">
-                        {dueBadge && (
-                          <span className={`px-1.5 py-0.5 rounded font-bold text-[10px] ${dueBadge.cls}`}>
-                            {dueBadge.text}
-                          </span>
-                        )}
-                        {(item.reminded_before_1d_date === item.due_date || item.reminded_due_date === item.due_date) && (
-                          <span
-                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-100 text-violet-700 text-[10px] font-bold"
-                            title="Đã gửi email nhắc hạn"
-                          >
-                            <BellRing className="w-2.5 h-2.5" />
-                            {item.reminded_due_date === item.due_date ? 'Đã nhắc hạn' : 'Nhắc -1d'}
-                          </span>
-                        )}
-                      </div>
+                      {(() => {
+                        const targetDue = item.next_due_date || item.due_date;
+                        const cycleBadge =
+                          item.reminder_cycle === 'weekly'
+                            ? 'Hàng tuần'
+                            : item.reminder_cycle === 'monthly'
+                            ? 'Hàng tháng'
+                            : '';
+                        return (
+                          <>
+                            <div className="font-bold">{formatDateVi(targetDue)}</div>
+                            <div className="flex items-center gap-1 mt-0.5 flex-wrap">
+                              {dueBadge && (
+                                <span className={`px-1.5 py-0.5 rounded font-bold text-[10px] ${dueBadge.cls}`}>
+                                  {dueBadge.text}
+                                </span>
+                              )}
+                              {cycleBadge && (
+                                <span className="px-1.5 py-0.5 rounded bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300 font-bold text-[10px]">
+                                  {cycleBadge}
+                                </span>
+                              )}
+                              {(item.reminded_before_1d_date === targetDue || item.reminded_due_date === targetDue) && (
+                                <span
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-100 text-violet-700 text-[10px] font-bold"
+                                  title="Đã gửi email nhắc hạn"
+                                >
+                                  <BellRing className="w-2.5 h-2.5" />
+                                  {item.reminded_due_date === targetDue ? 'Đã nhắc hạn' : 'Nhắc -1d'}
+                                </span>
+                              )}
+                            </div>
+                          </>
+                        );
+                      })()}
                     </td>
 
                     <td className="px-3 py-2.5 align-middle max-w-[170px]">
@@ -902,6 +899,7 @@ export const InstallmentsPanel: React.FC<InstallmentsPanelProps> = ({ role, push
                               buyerName: item.buyer_name,
                               buyerContact: item.buyer_contact,
                               dueDate: item.due_date,
+                              reminderCycle: item.reminder_cycle || 'once',
                               note: item.note,
                               status: item.status,
                             })
@@ -995,7 +993,14 @@ export const InstallmentsPanel: React.FC<InstallmentsPanelProps> = ({ role, push
               </div>
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70">
                 <div className="text-[11px] text-slate-500">Hạn góp</div>
-                <div className="font-bold mt-0.5">{formatDateVi(viewing.due_date)}</div>
+                <div className="font-bold mt-0.5">
+                  {formatDateVi(viewing.next_due_date || viewing.due_date)}
+                  {viewing.reminder_cycle === 'weekly'
+                    ? ' (Hàng tuần)'
+                    : viewing.reminder_cycle === 'monthly'
+                    ? ' (Hàng tháng)'
+                    : ''}
+                </div>
                 <div className="text-[11px] text-amber-600 font-semibold">
                   {viewing.days_left < 0
                     ? `Quá hạn ${Math.abs(viewing.days_left)} ngày`
@@ -1035,8 +1040,8 @@ export const InstallmentsPanel: React.FC<InstallmentsPanelProps> = ({ role, push
                 {viewing.check_message && `— ${viewing.check_message}`}
               </p>
               <p className="text-[11px] text-slate-400">
-                Nhắc trước 1 ngày: {viewing.reminded_before_1d_date === viewing.due_date ? 'Đã gửi' : 'Chưa gửi'} •
-                Nhắc đúng ngày hạn: {viewing.reminded_due_date === viewing.due_date ? 'Đã gửi' : 'Chưa gửi'}
+                Nhắc trước 1 ngày: {viewing.reminded_before_1d_date === (viewing.next_due_date || viewing.due_date) ? 'Đã gửi' : 'Chưa gửi'} •
+                Nhắc đúng ngày hạn: {viewing.reminded_due_date === (viewing.next_due_date || viewing.due_date) ? 'Đã gửi' : 'Chưa gửi'}
               </p>
               {viewing.last_reminder_error && (
                 <p className="text-[11px] text-rose-500">Lỗi mail gần nhất: {viewing.last_reminder_error}</p>
@@ -1065,6 +1070,7 @@ export const InstallmentsPanel: React.FC<InstallmentsPanelProps> = ({ role, push
                     buyerName: cur.buyer_name,
                     buyerContact: cur.buyer_contact,
                     dueDate: cur.due_date,
+                    reminderCycle: cur.reminder_cycle || 'once',
                     note: cur.note,
                     status: cur.status,
                   });
@@ -1158,20 +1164,33 @@ export const InstallmentsPanel: React.FC<InstallmentsPanelProps> = ({ role, push
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                 />
               </div>
-            </div>
-
-            <div>
-              <label className="block font-bold mb-1">Trạng thái</label>
-              <select
-                value={editing.status}
-                onChange={(e) => setEditing({ ...editing, status: e.target.value as typeof editing.status })}
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-              >
-                <option value="paying">Đang góp</option>
-                <option value="completed">Đã góp đủ</option>
-                <option value="overdue">Quá hạn</option>
-                <option value="cancelled">Đã hủy</option>
-              </select>
+              <div>
+                <label className="block font-bold mb-1">Kiểu nhắc hẹn mail</label>
+                <select
+                  value={editing.reminderCycle}
+                  onChange={(e) =>
+                    setEditing({ ...editing, reminderCycle: e.target.value as typeof editing.reminderCycle })
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-semibold"
+                >
+                  <option value="once">1 lần theo ngày hạn</option>
+                  <option value="weekly">Nhắc hẹn hàng tuần</option>
+                  <option value="monthly">Nhắc hẹn hàng tháng</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold mb-1">Trạng thái</label>
+                <select
+                  value={editing.status}
+                  onChange={(e) => setEditing({ ...editing, status: e.target.value as typeof editing.status })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                >
+                  <option value="paying">Đang góp</option>
+                  <option value="completed">Đã góp đủ</option>
+                  <option value="overdue">Quá hạn</option>
+                  <option value="cancelled">Đã hủy</option>
+                </select>
+              </div>
             </div>
 
             <div>

@@ -17,6 +17,7 @@ export async function ensureInstallmentsTable(): Promise<void> {
       buyer_name TEXT NOT NULL DEFAULT '',
       buyer_contact TEXT NOT NULL DEFAULT '',
       due_date DATE NOT NULL,
+      reminder_cycle TEXT NOT NULL DEFAULT 'once' CHECK (reminder_cycle IN ('once', 'weekly', 'monthly')),
       note TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'paying' CHECK (status IN ('paying', 'completed', 'overdue', 'cancelled')),
       check_status TEXT NOT NULL DEFAULT '',
@@ -29,7 +30,48 @@ export async function ensureInstallmentsTable(): Promise<void> {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
+  await db.query(`ALTER TABLE installment_accounts ADD COLUMN IF NOT EXISTS reminder_cycle TEXT NOT NULL DEFAULT 'once'`);
   tableReady = true;
+}
+
+export type ReminderCycle = 'once' | 'weekly' | 'monthly';
+
+export function normalizeReminderCycle(val: unknown): ReminderCycle {
+  const s = String(val || '').trim().toLowerCase();
+  if (s === 'weekly' || s === 'monthly') return s;
+  return 'once';
+}
+
+function addDaysIso(isoDate: string, deltaDays: number): string {
+  const ms = Date.parse(`${isoDate}T00:00:00Z`) + deltaDays * 86400_000;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+function addMonthsClampedIso(year: number, month1To12: number, targetDay: number, monthOffset: number): string {
+  const totalMonths = year * 12 + (month1To12 - 1) + monthOffset;
+  const ny = Math.floor(totalMonths / 12);
+  const nm = (totalMonths % 12) + 1;
+  const maxDay = new Date(Date.UTC(ny, nm, 0)).getUTCDate();
+  const nd = Math.min(targetDay, maxDay);
+  return `${ny}-${String(nm).padStart(2, '0')}-${String(nd).padStart(2, '0')}`;
+}
+
+/** Tính ngày đến hạn kỳ hiện tại/tiếp theo dựa theo ngày gốc và chu kỳ nhắc hẹn (1 lần / hàng tuần / hàng tháng). */
+export function resolveEffectiveDueDate(anchorDate: string, cycle: ReminderCycle, todayVn: string): string {
+  if (!anchorDate || cycle === 'once' || todayVn <= anchorDate) {
+    return anchorDate;
+  }
+  if (cycle === 'weekly') {
+    const diffDays = Math.round((Date.parse(`${todayVn}T00:00:00Z`) - Date.parse(`${anchorDate}T00:00:00Z`)) / 86400_000);
+    const weeksPassed = Math.ceil(diffDays / 7);
+    return addDaysIso(anchorDate, weeksPassed * 7);
+  }
+  // monthly
+  const [ay, am, ad] = anchorDate.split('-').map(Number);
+  const [ty, tm] = todayVn.split('-').map(Number);
+  const baseOffset = Math.max(0, (ty - ay) * 12 + (tm - am));
+  const candidate = addMonthsClampedIso(ay, am, ad, baseOffset);
+  return candidate >= todayVn ? candidate : addMonthsClampedIso(ay, am, ad, baseOffset + 1);
 }
 
 /** Trả về ngày hôm nay và ngày mai theo múi giờ Việt Nam (UTC+7) dạng YYYY-MM-DD. */
@@ -91,6 +133,8 @@ export interface InstallmentRowDto {
   buyer_name: string;
   buyer_contact: string;
   due_date: string;
+  next_due_date: string;
+  reminder_cycle: ReminderCycle;
   days_left: number;
   effective_status: 'paying' | 'due_soon' | 'overdue' | 'completed' | 'cancelled';
   status: 'paying' | 'completed' | 'overdue' | 'cancelled';
@@ -113,12 +157,14 @@ function hydrateRow(row: Record<string, unknown>, todayVn: string): InstallmentR
   const paidPercent = Number(row.paid_percent || 0);
   const remainingAmount = Math.max(0, originalPrice - paidAmount);
   const dueDate = normalizeDateStr(row.due_date_str || row.due_date);
+  const reminderCycle = normalizeReminderCycle(row.reminder_cycle);
+  const rawStatus = String(row.status || 'paying') as InstallmentRowDto['status'];
+  const nextDueDate = rawStatus === 'paying' ? resolveEffectiveDueDate(dueDate, reminderCycle, todayVn) : dueDate;
 
   const todayMs = Date.parse(`${todayVn}T00:00:00Z`);
-  const dueMs = dueDate ? Date.parse(`${dueDate}T00:00:00Z`) : todayMs;
+  const dueMs = nextDueDate ? Date.parse(`${nextDueDate}T00:00:00Z`) : todayMs;
   const daysLeft = Math.round((dueMs - todayMs) / (24 * 3600 * 1000));
 
-  const rawStatus = String(row.status || 'paying') as InstallmentRowDto['status'];
   let effectiveStatus: InstallmentRowDto['effective_status'] = rawStatus;
   if (rawStatus === 'paying' || rawStatus === 'overdue') {
     if (daysLeft < 0 || rawStatus === 'overdue') effectiveStatus = 'overdue';
@@ -140,6 +186,8 @@ function hydrateRow(row: Record<string, unknown>, todayVn: string): InstallmentR
     buyer_name: String(row.buyer_name || ''),
     buyer_contact: String(row.buyer_contact || ''),
     due_date: dueDate,
+    next_due_date: nextDueDate,
+    reminder_cycle: reminderCycle,
     days_left: daysLeft,
     effective_status: effectiveStatus,
     status: rawStatus,
@@ -215,7 +263,15 @@ export async function queryPaginatedInstallments(opts: {
     params
   );
 
-  const allItems = rows.map((r) => hydrateRow(r, todayVn));
+  const allItems = rows
+    .map((r) => hydrateRow(r, todayVn))
+    .sort((a, b) => {
+      const aDone = a.status === 'completed' || a.status === 'cancelled' ? 1 : 0;
+      const bDone = b.status === 'completed' || b.status === 'cancelled' ? 1 : 0;
+      if (aDone !== bDone) return aDone - bDone;
+      const dCmp = (a.next_due_date || a.due_date).localeCompare(b.next_due_date || b.due_date);
+      return dCmp !== 0 ? dCmp : b.id - a.id;
+    });
   const summary = {
     totalCount: allItems.length,
     payingCount: allItems.filter((x) => x.effective_status === 'paying' || x.effective_status === 'due_soon').length,
@@ -289,6 +345,7 @@ export async function createInstallmentRecord(opts: {
   buyerName: string;
   buyerContact?: string;
   dueDate: string;
+  reminderCycle?: string;
   note?: string;
   status?: string;
 }): Promise<{ id: number; error?: string }> {
@@ -318,13 +375,14 @@ export async function createInstallmentRecord(opts: {
     : paidAmount >= originalPrice
     ? 'completed'
     : 'paying';
+  const reminderCycle = normalizeReminderCycle(opts.reminderCycle);
 
   const r = await db.queryOne<{ id: number }>(
     `INSERT INTO installment_accounts (
        owner_id, data_enc, original_price, paid_amount, paid_percent,
-       buyer_name, buyer_contact, due_date, note, status
+       buyer_name, buyer_contact, due_date, reminder_cycle, note, status
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9, $10)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9, $10, $11)
      RETURNING id`,
     [
       opts.ownerId,
@@ -335,6 +393,7 @@ export async function createInstallmentRecord(opts: {
       buyerName,
       String(opts.buyerContact || '').trim(),
       dueDate,
+      reminderCycle,
       String(opts.note || '').trim(),
       validStatus,
     ]
@@ -352,12 +411,19 @@ export async function updateInstallmentRecord(opts: {
   buyerName: string;
   buyerContact?: string;
   dueDate: string;
+  reminderCycle?: string;
   note?: string;
   status?: string;
 }): Promise<{ ok: boolean; error?: string }> {
   await ensureInstallmentsTable();
-  const existing = await db.queryOne<{ id: number; owner_id: number; data_enc: string; due_date_str: string }>(
-    `SELECT id, owner_id, data_enc, TO_CHAR(due_date, 'YYYY-MM-DD') AS due_date_str FROM installment_accounts WHERE id = $1`,
+  const existing = await db.queryOne<{
+    id: number;
+    owner_id: number;
+    data_enc: string;
+    due_date_str: string;
+    reminder_cycle: string;
+  }>(
+    `SELECT id, owner_id, data_enc, TO_CHAR(due_date, 'YYYY-MM-DD') AS due_date_str, reminder_cycle FROM installment_accounts WHERE id = $1`,
     [opts.id]
   );
   if (!existing) return { ok: false, error: 'Không tìm thấy acc góp.' };
@@ -391,9 +457,11 @@ export async function updateInstallmentRecord(opts: {
     : paidAmount >= originalPrice
     ? 'completed'
     : 'paying';
+  const reminderCycle = normalizeReminderCycle(opts.reminderCycle);
 
   const credsChanged = decryptSensitive(existing.data_enc) !== creds;
-  const dueChanged = existing.due_date_str !== dueDate;
+  const scheduleChanged =
+    existing.due_date_str !== dueDate || normalizeReminderCycle(existing.reminder_cycle) !== reminderCycle;
 
   await db.query(
     `UPDATE installment_accounts
@@ -404,15 +472,16 @@ export async function updateInstallmentRecord(opts: {
          buyer_name = $5,
          buyer_contact = $6,
          due_date = $7::date,
-         note = $8,
-         status = $9,
-         check_status = CASE WHEN $10 THEN '' ELSE check_status END,
-         check_message = CASE WHEN $10 THEN '' ELSE check_message END,
-         checked_at = CASE WHEN $10 THEN NULL ELSE checked_at END,
-         reminded_before_1d_date = CASE WHEN $11 THEN NULL ELSE reminded_before_1d_date END,
-         reminded_due_date = CASE WHEN $11 THEN NULL ELSE reminded_due_date END,
+         reminder_cycle = $8,
+         note = $9,
+         status = $10,
+         check_status = CASE WHEN $11 THEN '' ELSE check_status END,
+         check_message = CASE WHEN $11 THEN '' ELSE check_message END,
+         checked_at = CASE WHEN $11 THEN NULL ELSE checked_at END,
+         reminded_before_1d_date = CASE WHEN $12 THEN NULL ELSE reminded_before_1d_date END,
+         reminded_due_date = CASE WHEN $12 THEN NULL ELSE reminded_due_date END,
          updated_at = NOW()
-     WHERE id = $12`,
+     WHERE id = $13`,
     [
       encryptSensitive(creds),
       originalPrice,
@@ -421,10 +490,11 @@ export async function updateInstallmentRecord(opts: {
       buyerName,
       String(opts.buyerContact || '').trim(),
       dueDate,
+      reminderCycle,
       String(opts.note || '').trim(),
       validStatus,
       credsChanged,
-      dueChanged,
+      scheduleChanged,
       opts.id,
     ]
   );
@@ -543,6 +613,18 @@ export async function runInstallmentBatchCheck(
 
 let reminderSweepRunning = false;
 
+export function resolveInstallmentReminderRecipients(ownerEmail: string, fallbackEmail: string): string[] {
+  const cleanOwner = String(ownerEmail || '').trim();
+  if (cleanOwner && cleanOwner.includes('@')) {
+    return [cleanOwner];
+  }
+  const cleanFallback = String(fallbackEmail || '').trim();
+  if (cleanFallback && cleanFallback.includes('@')) {
+    return [cleanFallback];
+  }
+  return [];
+}
+
 export async function checkAndSendInstallmentReminders(opts?: { ownerId?: number }): Promise<{
   dueCandidates: number;
   sentCount: number;
@@ -569,7 +651,7 @@ export async function checkAndSendInstallmentReminders(opts?: { ownerId?: number
              FROM installment_accounts i
              JOIN users u ON u.id = i.owner_id
              WHERE i.owner_id = $1 AND i.status IN ('paying', 'overdue')
-               AND TO_CHAR(i.due_date, 'YYYY-MM-DD') IN ($2, $3)`
+               AND (TO_CHAR(i.due_date, 'YYYY-MM-DD') IN ($2, $3) OR i.reminder_cycle IN ('weekly', 'monthly'))`
           : `SELECT i.*,
                     TO_CHAR(i.due_date, 'YYYY-MM-DD') AS due_date_str,
                     TO_CHAR(i.reminded_before_1d_date, 'YYYY-MM-DD') AS reminded_before_1d_date_str,
@@ -578,7 +660,7 @@ export async function checkAndSendInstallmentReminders(opts?: { ownerId?: number
              FROM installment_accounts i
              JOIN users u ON u.id = i.owner_id
              WHERE i.status IN ('paying', 'overdue')
-               AND TO_CHAR(i.due_date, 'YYYY-MM-DD') IN ($1, $2)`,
+               AND (TO_CHAR(i.due_date, 'YYYY-MM-DD') IN ($1, $2) OR i.reminder_cycle IN ('weekly', 'monthly'))`,
         opts?.ownerId ? [opts.ownerId, todayVn, tomorrowVn] : [todayVn, tomorrowVn]
       ),
       db.queryOne<{ value: string }>(`SELECT value FROM settings WHERE key = 'installment_notify_email'`),
@@ -596,11 +678,12 @@ export async function checkAndSendInstallmentReminders(opts?: { ownerId?: number
     const tasks: Array<{ row: Record<string, unknown>; dto: InstallmentRowDto; kind: 'before_1d' | 'due_today' }> = [];
     for (const r of candidateRows) {
       const dto = hydrateRow(r, todayVn);
-      if (!dto.due_date) continue;
-      if (dto.due_date === tomorrowVn && dto.reminded_before_1d_date !== dto.due_date) {
+      const targetDue = dto.next_due_date || dto.due_date;
+      if (!targetDue) continue;
+      if (targetDue === tomorrowVn && dto.reminded_before_1d_date !== targetDue) {
         tasks.push({ row: r, dto, kind: 'before_1d' });
       }
-      if (dto.due_date === todayVn && dto.reminded_due_date !== dto.due_date) {
+      if (targetDue === todayVn && dto.reminded_due_date !== targetDue) {
         tasks.push({ row: r, dto, kind: 'due_today' });
       }
     }
@@ -624,12 +707,13 @@ export async function checkAndSendInstallmentReminders(opts?: { ownerId?: number
 
     for (const t of tasks) {
       const ownerEmail = String(t.row.owner_email || '').trim();
-      const recipients = Array.from(new Set([shopEmail, ownerEmail].filter((e) => e && e.includes('@'))));
+      const recipients = resolveInstallmentReminderRecipients(ownerEmail, shopEmail);
       if (!recipients.length) {
-        errors.push(`Acc #${t.dto.id} (${t.dto.account_username}): Không có email nhận thông báo.`);
+        errors.push(`Acc #${t.dto.id} (${t.dto.account_username}): Tài khoản quản lý chưa có email nhận thông báo.`);
         continue;
       }
 
+      const targetDue = t.dto.next_due_date || t.dto.due_date;
       try {
         await sendInstallmentReminderEmail({
           to: recipients,
@@ -640,7 +724,8 @@ export async function checkAndSendInstallmentReminders(opts?: { ownerId?: number
           originalPrice: t.dto.original_price,
           buyerName: t.dto.buyer_name,
           buyerContact: t.dto.buyer_contact,
-          dueDate: t.dto.due_date,
+          dueDate: targetDue,
+          reminderCycle: t.dto.reminder_cycle,
           kind: t.kind,
           note: t.dto.note,
           ownerUsername: t.dto.owner_username,
@@ -649,9 +734,9 @@ export async function checkAndSendInstallmentReminders(opts?: { ownerId?: number
 
         await db.query(
           t.kind === 'before_1d'
-            ? `UPDATE installment_accounts SET reminded_before_1d_date = due_date, last_reminder_error = '', updated_at = NOW() WHERE id = $1`
-            : `UPDATE installment_accounts SET reminded_due_date = due_date, last_reminder_error = '', updated_at = NOW() WHERE id = $1`,
-          [t.dto.id]
+            ? `UPDATE installment_accounts SET reminded_before_1d_date = $1::date, last_reminder_error = '', updated_at = NOW() WHERE id = $2`
+            : `UPDATE installment_accounts SET reminded_due_date = $1::date, last_reminder_error = '', updated_at = NOW() WHERE id = $2`,
+          [targetDue, t.dto.id]
         );
         sentDetails.push({
           id: t.dto.id,

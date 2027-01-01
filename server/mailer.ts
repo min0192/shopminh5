@@ -139,6 +139,7 @@ export async function sendInstallmentReminderEmail(params: {
   buyerName: string;
   buyerContact?: string;
   dueDate: string;
+  reminderCycle?: 'once' | 'weekly' | 'monthly';
   kind: 'before_1d' | 'due_today';
   note?: string;
   ownerUsername?: string;
@@ -148,6 +149,12 @@ export async function sendInstallmentReminderEmail(params: {
   const fmtVnd = (n: number) => `${Math.round(n).toLocaleString('vi-VN')} ₫`;
   const [y, m, d] = params.dueDate.split('-');
   const dueDisplay = y && m && d ? `${d}/${m}/${y}` : params.dueDate;
+  const cycleLabel =
+    params.reminderCycle === 'weekly'
+      ? 'Hàng tuần'
+      : params.reminderCycle === 'monthly'
+      ? 'Hàng tháng'
+      : 'Theo ngày hạn';
   const isToday = params.kind === 'due_today';
   const timingLabel = isToday
     ? `ĐẾN HẠN GÓP HÔM NAY (${dueDisplay})`
@@ -162,7 +169,7 @@ export async function sendInstallmentReminderEmail(params: {
     `- Giá gốc: ${fmtVnd(params.originalPrice)}`,
     `- Đã góp: ${fmtVnd(params.paidAmount)} (${params.paidPercent}%)`,
     `- Số tiền cần góp (còn lại): ${fmtVnd(params.remainingAmount)}`,
-    `- Hạn góp: ${dueDisplay}`,
+    `- Hạn góp: ${dueDisplay} (${cycleLabel})`,
     `- Người mua: ${params.buyerName || 'Chưa rõ'}${params.buyerContact ? ` (${params.buyerContact})` : ''}`,
     params.ownerUsername ? `- Người quản lý: ${params.ownerUsername}` : '',
     params.note ? `- Ghi chú: ${params.note}` : '',
@@ -185,12 +192,12 @@ export async function sendInstallmentReminderEmail(params: {
         <tr><td style="padding: 6px 0; color: #64748b;">Giá gốc acc:</td><td style="padding: 6px 0; font-weight: bold;">${fmtVnd(params.originalPrice)}</td></tr>
         <tr><td style="padding: 6px 0; color: #64748b;">Đã góp:</td><td style="padding: 6px 0; font-weight: bold; color: #059669;">${fmtVnd(params.paidAmount)} (${params.paidPercent}%)</td></tr>
         <tr><td style="padding: 6px 0; color: #64748b;">Số tiền cần góp:</td><td style="padding: 6px 0; font-weight: bold; color: #dc2626;">${fmtVnd(params.remainingAmount)}</td></tr>
-        <tr><td style="padding: 6px 0; color: #64748b;">Hạn góp:</td><td style="padding: 6px 0; font-weight: bold;">${dueDisplay}</td></tr>
+        <tr><td style="padding: 6px 0; color: #64748b;">Hạn góp:</td><td style="padding: 6px 0; font-weight: bold;">${dueDisplay} (${cycleLabel})</td></tr>
         <tr><td style="padding: 6px 0; color: #64748b;">Người mua:</td><td style="padding: 6px 0; font-weight: bold;">${params.buyerName || '—'}${params.buyerContact ? ` (${params.buyerContact})` : ''}</td></tr>
         ${params.ownerUsername ? `<tr><td style="padding: 6px 0; color: #64748b;">Người quản lý:</td><td style="padding: 6px 0;">${params.ownerUsername}</td></tr>` : ''}
         ${params.note ? `<tr><td style="padding: 6px 0; color: #64748b;">Ghi chú:</td><td style="padding: 6px 0;">${params.note}</td></tr>` : ''}
       </table>
-      <p style="font-size: 12px; color: #64748b;">Quản lý chi tiết tại <a href="https://shopminh5.com/admin">shopminh5.com</a>.</p>
+      <p style="font-size: 12px; color: #64748b;">Quản lý chi tiết tại <a href="https://shopminh5.com">shopminh5.com</a>.</p>
     </div>
   `;
 

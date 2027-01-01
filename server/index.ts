@@ -3400,6 +3400,7 @@ function registerInstallmentRoutes(
       buyerName,
       buyerContact,
       dueDate,
+      reminderCycle,
       note,
       status,
     } = req.body ?? {};
@@ -3412,6 +3413,7 @@ function registerInstallmentRoutes(
       buyerName: String(buyerName || ''),
       buyerContact: String(buyerContact || ''),
       dueDate: String(dueDate || ''),
+      reminderCycle: reminderCycle ? String(reminderCycle) : undefined,
       note: String(note || ''),
       status: status ? String(status) : undefined,
     });
@@ -3432,6 +3434,7 @@ function registerInstallmentRoutes(
       buyerName,
       buyerContact,
       dueDate,
+      reminderCycle,
       note,
       status,
     } = req.body ?? {};
@@ -3445,6 +3448,7 @@ function registerInstallmentRoutes(
       buyerName: String(buyerName || ''),
       buyerContact: String(buyerContact || ''),
       dueDate: String(dueDate || ''),
+      reminderCycle: reminderCycle ? String(reminderCycle) : undefined,
       note: String(note || ''),
       status: status ? String(status) : undefined,
     });
@@ -3537,7 +3541,7 @@ function registerInstallmentRoutes(
   });
 }
 
-registerInstallmentRoutes('/api/admin/installments', requireAdmin, false);
+registerInstallmentRoutes('/api/admin/installments', requireAdmin, true);
 registerInstallmentRoutes('/api/ctv/installments', requireCtv, true);
 
 export { app };
