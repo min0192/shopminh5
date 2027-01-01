@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -36,6 +36,7 @@ import {
   Eye,
 } from 'lucide-react';
 import { apiFetch, formatVnd } from '../lib/api';
+import { runChunkedFastCheck } from '../lib/fastCheckClient';
 import { useApp } from '../context/AppContext';
 import { Pagination } from '../components/Pagination';
 import { StockDetailModal, type StockDetailItem } from '../components/StockDetailModal';
@@ -145,6 +146,8 @@ export const AdminPage: React.FC = () => {
   const [viewingStock, setViewingStock] = useState<StockDetailItem | null>(null);
   const [checkingStockIds, setCheckingStockIds] = useState<Record<number, boolean>>({});
   const [batchChecking, setBatchChecking] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<{ checked: number; total: number; live: number } | null>(null);
+  const stopBatchRef = useRef(false);
   const [singleAcc, setSingleAcc] = useState({
     credentials: '',
     previewImage: '/art/demo-acc.jpg',
@@ -1343,48 +1346,92 @@ export const AdminPage: React.FC = () => {
                   <div className="flex flex-wrap items-center gap-3">
                     <button
                       type="button"
-                      disabled={batchChecking || displayedStock.filter((s) => s.status === 'available').length === 0}
+                      disabled={batchChecking || stockTotal === 0}
                       onClick={async () => {
-                        const avail = displayedStock.filter((s) => s.status === 'available');
-                        const unchecked = avail.filter((s) => !s.check_status);
-                        const targetIds = (unchecked.length > 0 ? unchecked : avail)
-                          .slice(0, 10)
-                          .map((s) => s.id);
-                        if (!targetIds.length) return;
+                        stopBatchRef.current = false;
                         setBatchChecking(true);
+                        setBatchProgress(null);
                         try {
-                          const res = await apiFetch<{
-                            checkedCount: number;
-                            totalSelected: number;
-                            liveCount: number;
-                            stoppedEarly: boolean;
-                            stopReason: string;
-                          }>('/api/admin/stock/check-batch', {
-                            method: 'POST',
-                            body: JSON.stringify({ ids: targetIds, delayMs: 1500 }),
+                          const params = new URLSearchParams();
+                          if (stockFilterType) params.set('accountType', stockFilterType);
+                          if (stockCheckFilter) params.set('checkStatus', stockCheckFilter);
+                          if (stockSearch.trim()) params.set('q', stockSearch.trim());
+                          const summary = await runChunkedFastCheck({
+                            idsEndpoint: `/api/admin/stock/${selectedProdId}/available-ids?${params.toString()}`,
+                            batchEndpoint: '/api/admin/stock/check-batch',
+                            delayMs: 2000,
+                            chunkSize: 10,
+                            shouldStop: () => stopBatchRef.current,
+                            onProgress: ({ checkedCount, totalTarget, liveCount, chunkResults }) => {
+                              setBatchProgress({ checked: checkedCount, total: totalTarget, live: liveCount });
+                              if (chunkResults.length > 0) {
+                                const nowIso = new Date().toISOString();
+                                const map = new Map(chunkResults.map((r) => [r.id, r]));
+                                setStockItems((prev) =>
+                                  prev.map((row) => {
+                                    const hit = map.get(row.id);
+                                    return hit
+                                      ? {
+                                          ...row,
+                                          check_status: hit.check_status,
+                                          check_message: hit.check_message,
+                                          checked_at: nowIso,
+                                        }
+                                      : row;
+                                  })
+                                );
+                              }
+                            },
                           });
-                          if (res.stoppedEarly) {
+
+                          if (summary.totalTarget === 0) {
+                            pushToast('info', 'Không có tài khoản khả dụng nào để check.');
+                          } else if (summary.stoppedEarly) {
                             pushToast(
                               'info',
-                              `Đã dừng sớm (${res.checkedCount}/${res.totalSelected} acc): ${res.stopReason}`
+                              `Đã dừng sớm (${summary.checkedCount}/${summary.totalTarget} acc, LIVE: ${summary.liveCount}): ${summary.stopReason}`
+                            );
+                          } else if (summary.cancelled) {
+                            pushToast(
+                              'info',
+                              `Đã dừng thủ công tại ${summary.checkedCount}/${summary.totalTarget} acc (LIVE: ${summary.liveCount}).`
                             );
                           } else {
                             pushToast(
                               'success',
-                              `Check nhanh xong ${res.checkedCount} acc (LIVE: ${res.liveCount})`
+                              `Check nhanh hoàn tất ${summary.checkedCount}/${summary.totalTarget} acc (LIVE: ${summary.liveCount})`
                             );
                           }
                           await fetchAdminStock();
+                        } catch (err) {
+                          pushToast('error', err instanceof Error ? err.message : 'Lỗi khi check hàng loạt.');
                         } finally {
                           setBatchChecking(false);
+                          setBatchProgress(null);
                         }
                       }}
                       className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                      title="Check nhanh Gateway 1001/1003 (ưu tiên acc chưa check trên trang hiện tại)"
+                      title="Check nhanh toàn bộ acc khả dụng qua Gateway 1001/1003 (delay 2 giây/acc)"
                     >
                       {batchChecking ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
-                      {batchChecking ? 'Đang check nhanh...' : 'Check nhanh (tối đa 10 acc)'}
+                      {batchChecking
+                        ? batchProgress
+                          ? `Đang check ${batchProgress.checked}/${batchProgress.total} (LIVE: ${batchProgress.live})...`
+                          : 'Đang lấy danh sách acc...'
+                        : 'Check nhanh toàn bộ (delay 2s)'}
                     </button>
+                    {batchChecking && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          stopBatchRef.current = true;
+                          pushToast('info', 'Đang dừng sau lượt acc hiện tại...');
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+                      >
+                        Dừng check
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={async () => {

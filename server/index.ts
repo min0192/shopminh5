@@ -1709,22 +1709,20 @@ app.delete('/api/admin/products/:id', requireAdmin, async (req: Request, res: Re
   res.json({ ok: true });
 });
 
-async function queryPaginatedStock(opts: {
+function buildStockFilterWhere(opts: {
   productId?: number;
   sellerId?: number;
   accountType?: string;
   checkStatus?: string;
   q?: string;
-  page?: number;
-  limit?: number;
+  onlyAvailable?: boolean;
 }) {
-  const page = Math.max(1, Number(opts.page) || 1);
-  const limit = Math.min(100, Math.max(1, Number(opts.limit) || 30));
-  const offset = (page - 1) * limit;
-
   const clauses: string[] = [];
   const params: Array<string | number> = [];
 
+  if (opts.onlyAvailable) {
+    clauses.push(`s.status = 'available'`);
+  }
   if (opts.productId && opts.productId > 0) {
     params.push(opts.productId);
     clauses.push(`s.product_id = $${params.length}`);
@@ -1751,6 +1749,41 @@ async function queryPaginatedStock(opts: {
   }
 
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  return { where, params };
+}
+
+async function queryAvailableStockIds(opts: {
+  productId?: number;
+  sellerId?: number;
+  accountType?: string;
+  checkStatus?: string;
+  q?: string;
+}): Promise<number[]> {
+  const { where, params } = buildStockFilterWhere({ ...opts, onlyAvailable: true });
+  const { rows } = await db.query<{ id: number }>(
+    `SELECT s.id
+     FROM stock_items s
+     ${where}
+     ORDER BY (CASE WHEN COALESCE(s.check_status, '') = '' THEN 0 ELSE 1 END) ASC, s.id DESC`,
+    params
+  );
+  return rows.map((r) => r.id);
+}
+
+async function queryPaginatedStock(opts: {
+  productId?: number;
+  sellerId?: number;
+  accountType?: string;
+  checkStatus?: string;
+  q?: string;
+  page?: number;
+  limit?: number;
+}) {
+  const page = Math.max(1, Number(opts.page) || 1);
+  const limit = Math.min(100, Math.max(1, Number(opts.limit) || 30));
+  const offset = (page - 1) * limit;
+
+  const { where, params } = buildStockFilterWhere(opts);
   const countRow = await db.queryOne<{ c: string | number }>(
     `SELECT COUNT(*) AS c FROM stock_items s ${where}`,
     params
@@ -1783,6 +1816,16 @@ async function queryPaginatedStock(opts: {
 }
 
 // Stock Management (Full 5 fields: tài khoản|mật khẩu, ảnh, loại [reg, log, tui_mu], giá, Ghi chú)
+app.get('/api/admin/stock/:productId/available-ids', requireAdmin, async (req: Request, res: Response) => {
+  const ids = await queryAvailableStockIds({
+    productId: Number(req.params.productId),
+    accountType: String(req.query.accountType || ''),
+    checkStatus: String(req.query.checkStatus || ''),
+    q: String(req.query.q || ''),
+  });
+  res.json({ ids, total: ids.length });
+});
+
 app.get('/api/admin/stock/:productId', requireAdmin, async (req: Request, res: Response) => {
   const result = await queryPaginatedStock({
     productId: Number(req.params.productId),
@@ -1924,9 +1967,9 @@ app.put('/api/admin/stock/:id', requireAdmin, async (req: Request, res: Response
 let fastCheckQueueTail: Promise<void> = Promise.resolve();
 let lastFastCheckFinishedAt = 0;
 
-function enqueueFastCheckTask<T>(task: () => Promise<T>, minDelayMs = 1500): Promise<T> {
+function enqueueFastCheckTask<T>(task: () => Promise<T>, minDelayMs = 2000): Promise<T> {
   const run = async (): Promise<T> => {
-    const jitter = Math.floor(Math.random() * 1200);
+    const jitter = minDelayMs >= 2000 ? Math.floor(Math.random() * 250) : Math.floor(Math.random() * 1200);
     const gap = Math.max(minDelayMs, 1200) + jitter;
     const wait = lastFastCheckFinishedAt > 0 ? lastFastCheckFinishedAt + gap - Date.now() : 0;
     if (wait > 0) {
@@ -2041,17 +2084,17 @@ async function runBatchFastCheck(
   };
 }
 
-// Check nhanh hàng loạt tài khoản trong kho (tuần tự 1 luồng qua hàng đợi + jitter, tự ngắt nếu dính 105/159)
+// Check nhanh hàng loạt tài khoản trong kho (tuần tự 1 luồng qua hàng đợi, mặc định delay 2000ms/acc, tự ngắt nếu dính 105/159)
 app.post('/api/admin/stock/check-batch', requireAdmin, async (req: Request, res: Response) => {
-  const batchRate = checkRateLimit(`fastcheck-batch-user:${req.user!.id}`, 4, 60 * 1000);
+  const batchRate = checkRateLimit(`fastcheck-batch-user:${req.user!.id}`, 15, 60 * 1000);
   if (!batchRate.allowed) {
     return res.status(429).json({
       error: `Bạn chạy check hàng loạt quá nhanh. Vui lòng đợi ${batchRate.retryAfterSec} giây.`,
     });
   }
-  const { productId = 0, ids, limit = 10, delayMs = 1500 } = req.body ?? {};
+  const { productId = 0, ids, limit = 10, delayMs = 2000 } = req.body ?? {};
   const maxBatch = Math.min(Math.max(Number(limit) || 10, 1), 20);
-  const waitMs = Math.min(Math.max(Number(delayMs) || 900, 500), 3000);
+  const waitMs = Math.min(Math.max(Number(delayMs) || 2000, 500), 10000);
 
   let rows: Array<{ id: number; item_code: string; data_enc: string }>;
   if (Array.isArray(ids) && ids.length > 0) {
@@ -2787,6 +2830,16 @@ app.get('/api/ctv/overview', requireCtv, async (req: Request, res: Response) => 
   });
 });
 
+app.get('/api/ctv/stock/available-ids', requireCtv, async (req: Request, res: Response) => {
+  const ids = await queryAvailableStockIds({
+    sellerId: req.user!.id,
+    accountType: String(req.query.accountType || ''),
+    checkStatus: String(req.query.checkStatus || ''),
+    q: String(req.query.q || ''),
+  });
+  res.json({ ids, total: ids.length });
+});
+
 app.get('/api/ctv/stock', requireCtv, async (req: Request, res: Response) => {
   const result = await queryPaginatedStock({
     sellerId: req.user!.id,
@@ -2978,15 +3031,15 @@ app.delete('/api/ctv/stock/:id', requireCtv, async (req: Request, res: Response)
 });
 
 app.post('/api/ctv/stock/check-batch', requireCtv, async (req: Request, res: Response) => {
-  const batchRate = checkRateLimit(`fastcheck-batch-user:${req.user!.id}`, 4, 60 * 1000);
+  const batchRate = checkRateLimit(`fastcheck-batch-user:${req.user!.id}`, 15, 60 * 1000);
   if (!batchRate.allowed) {
     return res.status(429).json({
       error: `Bạn chạy check hàng loạt quá nhanh. Vui lòng đợi ${batchRate.retryAfterSec} giây.`,
     });
   }
-  const { ids, limit = 10, delayMs = 1500 } = req.body ?? {};
+  const { ids, limit = 10, delayMs = 2000 } = req.body ?? {};
   const maxBatch = Math.min(Math.max(Number(limit) || 10, 1), 20);
-  const waitMs = Math.min(Math.max(Number(delayMs) || 900, 500), 3000);
+  const waitMs = Math.min(Math.max(Number(delayMs) || 2000, 500), 10000);
 
   let rows: Array<{ id: number; item_code: string; data_enc: string }>;
   if (Array.isArray(ids) && ids.length > 0) {
