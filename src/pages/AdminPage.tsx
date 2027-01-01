@@ -82,6 +82,9 @@ export const AdminPage: React.FC = () => {
     totalApprovedDeposits?: number;
     currentMonthRevenue?: number;
     currentMonthDeposits?: number;
+    currentMonthVisits?: number;
+    currentMonthUniqueVisitors?: number;
+    totalVisits?: number;
     monthlyStats?: Array<{
       monthKey: string;
       monthLabel: string;
@@ -89,6 +92,8 @@ export const AdminPage: React.FC = () => {
       orderCount: number;
       depositTotal: number;
       depositCount: number;
+      visits?: number;
+      uniqueVisitors?: number;
     }>;
     totalOrders: number;
     totalUsers: number;
@@ -137,12 +142,16 @@ export const AdminPage: React.FC = () => {
   // Stock state (5 fields: tài khoản|mật khẩu, ảnh, loại [reg, log, tui_mu], giá, Ghi chú)
   const [selectedProdId, setSelectedProdId] = useState<number>(0);
   const [stockFilterType, setStockFilterType] = useState<string>('');
+  const [stockStatusFilter, setStockStatusFilter] = useState<string>('');
   const [stockCheckFilter, setStockCheckFilter] = useState<string>('');
   const [stockSearch, setStockSearch] = useState<string>('');
   const [stockPage, setStockPage] = useState<number>(1);
   const [stockTotal, setStockTotal] = useState<number>(0);
   const [stockTotalPages, setStockTotalPages] = useState<number>(1);
   const [stockItems, setStockItems] = useState<StockDetailItem[]>([]);
+  const [stockLoading, setStockLoading] = useState(false);
+  const stockSectionRef = useRef<HTMLDivElement>(null);
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [viewingStock, setViewingStock] = useState<StockDetailItem | null>(null);
   const [checkingStockIds, setCheckingStockIds] = useState<Record<number, boolean>>({});
   const [batchChecking, setBatchChecking] = useState(false);
@@ -152,13 +161,30 @@ export const AdminPage: React.FC = () => {
     credentials: '',
     previewImage: '/art/demo-acc.jpg',
     accountType: 'log' as 'reg' | 'log' | 'tui_mu',
-    price: 500000,
-    note: 'Hỗ trợ góp 50% nhận acc chơi trước | Ấn thẳng vào ảnh để xem rõ hơn | Thông tin Đổi được Mật khẩu và số điện thoại',
+    price: 0,
+    note: '',
     rankInfo: 'Cao Thủ',
     skinsCount: 150,
     championsCount: 110,
   });
   const [bulkLines, setBulkLines] = useState('');
+  const [submittingStock, setSubmittingStock] = useState(false);
+  const [stockNotice, setStockNotice] = useState('');
+
+  function resetStockForm() {
+    if (pendingAccFile) {
+      URL.revokeObjectURL(pendingAccFile.previewUrl);
+      setPendingAccFile(null);
+    }
+    setSingleAcc((prev) => ({
+      ...prev,
+      credentials: '',
+      previewImage: '/art/demo-acc.jpg',
+      price: 0,
+      note: '',
+    }));
+    setBulkLines('');
+  }
   const [editingStock, setEditingStock] = useState<{
     id: number;
     credentials: string;
@@ -340,12 +366,14 @@ export const AdminPage: React.FC = () => {
   async function fetchAdminStock(opts?: {
     productId?: number;
     page?: number;
+    status?: string;
     accountType?: string;
     checkStatus?: string;
     q?: string;
   }) {
     const pid = opts?.productId !== undefined ? opts.productId : selectedProdId;
     const page = opts?.page !== undefined ? opts.page : stockPage;
+    const status = opts?.status !== undefined ? opts.status : stockStatusFilter;
     const accountType = opts?.accountType !== undefined ? opts.accountType : stockFilterType;
     const checkStatus = opts?.checkStatus !== undefined ? opts.checkStatus : stockCheckFilter;
     const q = opts?.q !== undefined ? opts.q : stockSearch;
@@ -353,20 +381,26 @@ export const AdminPage: React.FC = () => {
     const params = new URLSearchParams();
     params.set('page', String(page));
     params.set('limit', '30');
+    if (status) params.set('status', status);
     if (accountType) params.set('accountType', accountType);
     if (checkStatus) params.set('checkStatus', checkStatus);
     if (q.trim()) params.set('q', q.trim());
 
-    const s = await apiFetch<{
-      items: typeof stockItems;
-      total: number;
-      page: number;
-      totalPages: number;
-    }>(`/api/admin/stock/${pid}?${params.toString()}`);
-    setStockItems(s.items);
-    setStockTotal(s.total ?? s.items.length);
-    setStockPage(s.page ?? page);
-    setStockTotalPages(s.totalPages ?? 1);
+    setStockLoading(true);
+    try {
+      const s = await apiFetch<{
+        items: typeof stockItems;
+        total: number;
+        page: number;
+        totalPages: number;
+      }>(`/api/admin/stock/${pid}?${params.toString()}`);
+      setStockItems(s.items);
+      setStockTotal(s.total ?? s.items.length);
+      setStockPage(s.page ?? page);
+      setStockTotalPages(s.totalPages ?? 1);
+    } finally {
+      setStockLoading(false);
+    }
   }
 
   async function loadTab(currentTab: AdminTab) {
@@ -622,10 +656,11 @@ export const AdminPage: React.FC = () => {
 
         {/* Admin Content Body */}
         <main className="flex-1 p-4 sm:p-6 space-y-6">
+          <div key={tab} className="page-enter space-y-6">
           {/* 1. OVERVIEW */}
           {tab === 'overview' && overview && (
             <div className="space-y-6">
-              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 {[
                   { label: 'Doanh thu tháng này', val: formatVnd(overview.currentMonthRevenue || 0), color: 'text-emerald-600' },
                   { label: 'Tiền nạp tháng này', val: formatVnd(overview.currentMonthDeposits || 0), color: 'text-sky-600' },
@@ -633,6 +668,17 @@ export const AdminPage: React.FC = () => {
                   { label: 'Tổng đơn hàng', val: overview.totalOrders, color: 'text-blue-600' },
                   { label: 'Thành viên', val: overview.totalUsers, color: 'text-violet-600' },
                   { label: 'Acc còn trong kho', val: overview.availableStock, color: 'text-rose-600' },
+                  {
+                    label: 'Lượt truy cập tháng này',
+                    val: (overview.currentMonthVisits ?? 0).toLocaleString('vi-VN'),
+                    sub: `Khách duy nhất: ${(overview.currentMonthUniqueVisitors ?? 0).toLocaleString('vi-VN')}`,
+                    color: 'text-amber-600',
+                  },
+                  {
+                    label: 'Tổng lượt truy cập',
+                    val: (overview.totalVisits ?? 0).toLocaleString('vi-VN'),
+                    color: 'text-indigo-600',
+                  },
                 ].map((stat, i) => (
                   <div
                     key={i}
@@ -640,6 +686,9 @@ export const AdminPage: React.FC = () => {
                   >
                     <div className="text-xs text-slate-500">{stat.label}</div>
                     <div className={`text-lg sm:text-xl font-extrabold mt-1 ${stat.color}`}>{stat.val}</div>
+                    {'sub' in stat && stat.sub && (
+                      <div className="text-[11px] text-slate-400 mt-0.5">{stat.sub}</div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -797,6 +846,136 @@ export const AdminPage: React.FC = () => {
                                 <td className="px-3 py-2.5 font-bold text-emerald-600">{formatVnd(m.orderRevenue)}</td>
                                 <td className="px-3 py-2.5">{m.depositCount}</td>
                                 <td className="px-3 py-2.5 font-bold text-blue-600">{formatVnd(m.depositTotal)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              {/* Thống kê lượt truy cập theo tháng */}
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-nav font-bold flex items-center gap-2">
+                    <Eye className="w-5 h-5 text-amber-500" />
+                    THỐNG KÊ LƯỢT TRUY CẬP THEO THÁNG
+                  </h3>
+                  <div className="flex items-center gap-4 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-amber-600">
+                      <span className="w-2.5 h-2.5 rounded-sm bg-amber-500" /> Tổng lượt truy cập
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-violet-600">
+                      <span className="w-2.5 h-2.5 rounded-sm bg-violet-500" /> Khách duy nhất
+                    </span>
+                  </div>
+                </div>
+
+                {(() => {
+                  const rows = overview.monthlyStats || [];
+                  const chartRows = [...rows]
+                    .sort((a, b) => a.monthKey.localeCompare(b.monthKey))
+                    .slice(-6);
+                  const rawMax = Math.max(
+                    0,
+                    ...chartRows.map((r) => Math.max(r.visits || 0, r.uniqueVisitors || 0))
+                  );
+                  const maxVisit = rawMax > 0 ? rawMax : 10;
+                  const yTicks = [1, 0.75, 0.5, 0.25, 0];
+
+                  return (
+                    <div className="space-y-5">
+                      <div className="pt-2">
+                        <div className="flex">
+                          <div className="w-12 sm:w-14 pr-2 h-48 flex flex-col justify-between text-right text-[10px] font-semibold text-slate-400 select-none">
+                            {yTicks.map((ratio) => (
+                              <span key={`vtick-${ratio}`}>{Math.round(maxVisit * ratio).toLocaleString('vi-VN')}</span>
+                            ))}
+                          </div>
+                          <div className="flex-1 relative h-48 border-l border-b border-slate-200 dark:border-slate-700">
+                            <div className="absolute inset-0 flex flex-col justify-between pointer-events-none">
+                              {yTicks.map((ratio) => (
+                                <div
+                                  key={`vgrid-${ratio}`}
+                                  className="w-full border-t border-dashed border-slate-200/80 dark:border-slate-800"
+                                />
+                              ))}
+                            </div>
+                            <div className="relative z-10 h-full grid grid-cols-6 gap-2 sm:gap-4 px-2 sm:px-4 items-end">
+                              {chartRows.map((m) => {
+                                const v = m.visits || 0;
+                                const u = m.uniqueVisitors || 0;
+                                const vPct = v > 0 ? Math.max(5, Math.round((v / maxVisit) * 100)) : 0;
+                                const uPct = u > 0 ? Math.max(5, Math.round((u / maxVisit) * 100)) : 0;
+                                return (
+                                  <div
+                                    key={`vcol-${m.monthKey}`}
+                                    className="group relative h-full flex items-end justify-center gap-1 sm:gap-2 pb-[1px]"
+                                  >
+                                    <div className="hidden group-hover:block absolute -top-2 left-1/2 -translate-x-1/2 -translate-y-full z-20 whitespace-nowrap rounded-xl bg-slate-900 text-white px-3 py-2 text-[11px] shadow-xl border border-slate-700 pointer-events-none">
+                                      <div className="font-extrabold text-amber-300 mb-0.5">
+                                        Tháng {m.monthLabel}
+                                      </div>
+                                      <div>Lượt truy cập: <strong className="text-amber-400">{v.toLocaleString('vi-VN')}</strong></div>
+                                      <div>Khách duy nhất: <strong className="text-violet-300">{u.toLocaleString('vi-VN')}</strong></div>
+                                    </div>
+                                    <div className="w-4 sm:w-7 h-full flex flex-col justify-end items-center">
+                                      {v > 0 && (
+                                        <span className="text-[9px] sm:text-[10px] font-bold text-amber-600 dark:text-amber-400 mb-1">
+                                          {v.toLocaleString('vi-VN')}
+                                        </span>
+                                      )}
+                                      <div
+                                        className="w-full rounded-t-md bg-gradient-to-t from-amber-600 to-amber-400 transition-all duration-500 shadow-sm min-h-[2px]"
+                                        style={{ height: vPct > 0 ? `${vPct}%` : '2px', opacity: vPct > 0 ? 1 : 0.2 }}
+                                      />
+                                    </div>
+                                    <div className="w-4 sm:w-7 h-full flex flex-col justify-end items-center">
+                                      {u > 0 && (
+                                        <span className="text-[9px] sm:text-[10px] font-bold text-violet-600 dark:text-violet-400 mb-1">
+                                          {u.toLocaleString('vi-VN')}
+                                        </span>
+                                      )}
+                                      <div
+                                        className="w-full rounded-t-md bg-gradient-to-t from-violet-600 to-fuchsia-400 transition-all duration-500 shadow-sm min-h-[2px]"
+                                        style={{ height: uPct > 0 ? `${uPct}%` : '2px', opacity: uPct > 0 ? 1 : 0.2 }}
+                                      />
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex mt-2">
+                          <div className="w-12 sm:w-14 shrink-0" />
+                          <div className="flex-1 grid grid-cols-6 gap-2 sm:gap-4 px-2 sm:px-4 text-center">
+                            {chartRows.map((m) => (
+                              <div key={`vlbl-${m.monthKey}`} className="text-[10px] sm:text-xs font-bold text-slate-600 dark:text-slate-300">
+                                T{m.monthLabel}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="overflow-x-auto pt-2 border-t border-slate-100 dark:border-slate-800">
+                        <table className="w-full text-xs sm:text-sm text-left">
+                          <thead className="bg-slate-50 dark:bg-slate-800 text-xs uppercase text-slate-500">
+                            <tr>
+                              <th className="px-3 py-2.5">Tháng</th>
+                              <th className="px-3 py-2.5">Tổng lượt truy cập</th>
+                              <th className="px-3 py-2.5">Khách truy cập duy nhất</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                            {rows.map((m) => (
+                              <tr key={`vtbl-${m.monthKey}`}>
+                                <td className="px-3 py-2.5 font-bold">Tháng {m.monthLabel}</td>
+                                <td className="px-3 py-2.5 font-bold text-amber-600">{(m.visits || 0).toLocaleString('vi-VN')}</td>
+                                <td className="px-3 py-2.5 font-bold text-violet-600">{(m.uniqueVisitors || 0).toLocaleString('vi-VN')}</td>
                               </tr>
                             ))}
                           </tbody>
@@ -1130,8 +1309,10 @@ export const AdminPage: React.FC = () => {
                       <label className="block font-bold mb-1">Giá (VNĐ)</label>
                       <input
                         type="number"
-                        value={singleAcc.price}
-                        onChange={(e) => setSingleAcc({ ...singleAcc, price: Number(e.target.value) })}
+                        min={1000}
+                        placeholder="Nhập giá (VNĐ)..."
+                        value={singleAcc.price || ''}
+                        onChange={(e) => setSingleAcc({ ...singleAcc, price: Number(e.target.value) || 0 })}
                         className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                       />
                     </div>
@@ -1196,35 +1377,55 @@ export const AdminPage: React.FC = () => {
                         rows={2}
                         value={singleAcc.note}
                         onChange={(e) => setSingleAcc({ ...singleAcc, note: e.target.value })}
+                        placeholder="Để trống để dùng ghi chú mặc định (Hỗ trợ góp 50%...)"
                         className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                       />
                     </div>
                   </div>
+                  {stockNotice && (
+                    <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center justify-between gap-2">
+                      <span>{stockNotice}</span>
+                      <button
+                        type="button"
+                        onClick={() => setStockNotice('')}
+                        className="text-emerald-600 hover:text-emerald-800 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                   <button
                     type="button"
-                    disabled={uploadingImg}
+                    disabled={uploadingImg || submittingStock}
                     onClick={async () => {
                       const pid = selectedProdId || products[0]?.id;
                       if (!pid) return;
-                      let finalImg = singleAcc.previewImage;
-                      if (pendingAccFile) {
-                        const uploadedUrl = await uploadImageFile(pendingAccFile.file);
-                        if (!uploadedUrl) return;
-                        finalImg = uploadedUrl;
-                        URL.revokeObjectURL(pendingAccFile.previewUrl);
-                        setPendingAccFile(null);
+                      setSubmittingStock(true);
+                      try {
+                        let finalImg = singleAcc.previewImage;
+                        if (pendingAccFile) {
+                          const uploadedUrl = await uploadImageFile(pendingAccFile.file);
+                          if (!uploadedUrl) return;
+                          finalImg = uploadedUrl;
+                        }
+                        const res = await apiFetch<{ id: number; itemCode: string }>('/api/admin/stock/create', {
+                          method: 'POST',
+                          body: JSON.stringify({ productId: pid, ...singleAcc, previewImage: finalImg }),
+                        });
+                        const msg = `Đã tải acc #${res.itemCode} lên kho thành công!`;
+                        resetStockForm();
+                        setStockNotice(msg);
+                        pushToast('success', msg);
+                        await loadTab('stock');
+                      } catch (err) {
+                        pushToast('error', err instanceof Error ? err.message : 'Lỗi thêm tài khoản vào kho.');
+                      } finally {
+                        setSubmittingStock(false);
                       }
-                      await apiFetch('/api/admin/stock/create', {
-                        method: 'POST',
-                        body: JSON.stringify({ productId: pid, ...singleAcc, previewImage: finalImg }),
-                      });
-                      setSingleAcc({ ...singleAcc, credentials: '', previewImage: finalImg });
-                      pushToast('success', 'Đã thêm tài khoản vào kho!');
-                      loadTab('stock');
                     }}
                     className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs cursor-pointer disabled:opacity-60"
                   >
-                    {uploadingImg ? 'ĐANG TẢI ẢNH LÊN...' : '+ LƯU TÀI KHOẢN VÀO KHO'}
+                    {uploadingImg ? 'ĐANG TẢI ẢNH LÊN...' : submittingStock ? 'ĐANG LƯU...' : '+ LƯU TÀI KHOẢN VÀO KHO'}
                   </button>
                 </div>
 
@@ -1245,42 +1446,52 @@ export const AdminPage: React.FC = () => {
                   </div>
                   <button
                     type="button"
-                    disabled={uploadingImg}
+                    disabled={uploadingImg || submittingStock}
                     onClick={async () => {
                       const pid = selectedProdId || products[0]?.id;
-                      let finalImg = singleAcc.previewImage;
-                      if (pendingAccFile) {
-                        const uploadedUrl = await uploadImageFile(pendingAccFile.file);
-                        if (!uploadedUrl) return;
-                        finalImg = uploadedUrl;
-                        URL.revokeObjectURL(pendingAccFile.previewUrl);
-                        setPendingAccFile(null);
-                        setSingleAcc((prev) => ({ ...prev, previewImage: finalImg }));
+                      if (!pid) return;
+                      setSubmittingStock(true);
+                      try {
+                        let finalImg = singleAcc.previewImage;
+                        if (pendingAccFile) {
+                          const uploadedUrl = await uploadImageFile(pendingAccFile.file);
+                          if (!uploadedUrl) return;
+                          finalImg = uploadedUrl;
+                        }
+                        const res = await apiFetch<{ count: number }>('/api/admin/stock/bulk', {
+                          method: 'POST',
+                          body: JSON.stringify({
+                            productId: pid,
+                            lines: bulkLines,
+                            accountType: singleAcc.accountType,
+                            price: singleAcc.price,
+                            previewImage: finalImg,
+                            note: singleAcc.note,
+                          }),
+                        });
+                        const msg = `Đã tải lên thành công ${res.count} tài khoản vào kho!`;
+                        resetStockForm();
+                        setStockNotice(msg);
+                        pushToast('success', msg);
+                        await loadTab('stock');
+                      } catch (err) {
+                        pushToast('error', err instanceof Error ? err.message : 'Lỗi nhập kho hàng loạt.');
+                      } finally {
+                        setSubmittingStock(false);
                       }
-                      const res = await apiFetch<{ count: number }>('/api/admin/stock/bulk', {
-                        method: 'POST',
-                        body: JSON.stringify({
-                          productId: pid,
-                          lines: bulkLines,
-                          accountType: singleAcc.accountType,
-                          price: singleAcc.price,
-                          previewImage: finalImg,
-                          note: singleAcc.note,
-                        }),
-                      });
-                      setBulkLines('');
-                      pushToast('success', `Đã nhập ${res.count} tài khoản vào kho!`);
-                      loadTab('stock');
                     }}
                     className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer disabled:opacity-60"
                   >
-                    {uploadingImg ? 'ĐANG TẢI ẢNH LÊN...' : 'NHẬP HÀNG LOẠT VÀO POSTGRESQL'}
+                    {uploadingImg ? 'ĐANG TẢI ẢNH LÊN...' : submittingStock ? 'ĐANG NHẬP KHO...' : 'NHẬP HÀNG LOẠT VÀO POSTGRESQL'}
                   </button>
                 </div>
               </div>
 
               {/* Filter & List Stock */}
-              <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 space-y-3">
+              <div
+                ref={stockSectionRef}
+                className="scroll-mt-4 bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 space-y-3"
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     <span className="font-bold">Lọc loại:</span>
@@ -1308,6 +1519,20 @@ export const AdminPage: React.FC = () => {
                       </button>
                     ))}
                     <select
+                      value={stockStatusFilter}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setStockStatusFilter(val);
+                        setStockPage(1);
+                        fetchAdminStock({ status: val, page: 1 });
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-semibold"
+                    >
+                      <option value="">Tất cả trạng thái</option>
+                      <option value="available">Còn hàng</option>
+                      <option value="sold">Đã bán</option>
+                    </select>
+                    <select
                       value={stockCheckFilter}
                       onChange={(e) => {
                         const val = e.target.value;
@@ -1323,30 +1548,60 @@ export const AdminPage: React.FC = () => {
                       <option value="INVALID_AUTH">SAI PASS / DIE</option>
                       <option value="BANNED">BỊ BAN</option>
                       <option value="NO_PLAYER">CHƯA TẠO NV</option>
+                      <option value="RATE_LIMITED">CHẶN 105/159</option>
+                      <option value="ERROR">LỖI CHECK</option>
                     </select>
                     <input
                       type="text"
                       value={stockSearch}
-                      onChange={(e) => setStockSearch(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setStockSearch(val);
+                        if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+                        searchDebounceRef.current = setTimeout(() => {
+                          setStockPage(1);
+                          fetchAdminStock({ q: val, page: 1 });
+                        }, 350);
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') {
+                          if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
                           setStockPage(1);
                           fetchAdminStock({ q: stockSearch, page: 1 });
                         }
                       }}
-                      placeholder="Tìm mã # hoặc ghi chú..."
-                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 w-44"
+                      placeholder="Tìm mã #, tài khoản, CTV, ghi chú..."
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 w-52"
                     />
                     <button
                       type="button"
                       onClick={() => {
+                        if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
                         setStockPage(1);
                         fetchAdminStock({ q: stockSearch, page: 1 });
                       }}
-                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-white font-bold cursor-pointer"
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-white font-bold cursor-pointer inline-flex items-center gap-1"
                     >
+                      {stockLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
                       Tìm
                     </button>
+                    {(stockFilterType || stockStatusFilter || stockCheckFilter || stockSearch) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+                          setStockFilterType('');
+                          setStockStatusFilter('');
+                          setStockCheckFilter('');
+                          setStockSearch('');
+                          setStockPage(1);
+                          fetchAdminStock({ accountType: '', status: '', checkStatus: '', q: '', page: 1 });
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        Xóa lọc
+                      </button>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-3">
                     <button
@@ -1451,7 +1706,11 @@ export const AdminPage: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="overflow-x-auto">
+                <div
+                  className={`overflow-x-auto transition-opacity duration-150 ${
+                    stockLoading ? 'opacity-55 pointer-events-none' : 'opacity-100'
+                  }`}
+                >
                   <table className="w-full text-xs text-left">
                     <thead className="bg-slate-50 dark:bg-slate-800 uppercase text-slate-500">
                       <tr>
@@ -1672,7 +1931,10 @@ export const AdminPage: React.FC = () => {
                   page={stockPage}
                   totalPages={stockTotalPages}
                   totalItems={stockTotal}
-                  onPageChange={(p) => fetchAdminStock({ page: p })}
+                  onPageChange={(p) => {
+                    fetchAdminStock({ page: p });
+                    stockSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
                 />
               </div>
 
@@ -2210,7 +2472,11 @@ export const AdminPage: React.FC = () => {
 
               <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
                 <h3 className="font-nav font-bold text-sm">DOANH SỐ CỘNG TÁC VIÊN THEO THÁNG</h3>
-                <div className="overflow-x-auto">
+                <div
+                  className={`overflow-x-auto transition-opacity duration-150 ${
+                    stockLoading ? 'opacity-55 pointer-events-none' : 'opacity-100'
+                  }`}
+                >
                   <table className="w-full text-xs sm:text-sm text-left">
                     <thead className="bg-slate-50 dark:bg-slate-800 text-xs uppercase text-slate-500">
                       <tr>
@@ -2246,7 +2512,10 @@ export const AdminPage: React.FC = () => {
                   page={stockPage}
                   totalPages={stockTotalPages}
                   totalItems={stockTotal}
-                  onPageChange={(p) => fetchAdminStock({ page: p })}
+                  onPageChange={(p) => {
+                    fetchAdminStock({ page: p });
+                    stockSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
                 />
               </div>
 
@@ -2257,7 +2526,11 @@ export const AdminPage: React.FC = () => {
                     Để cấp quyền CTV cho tài khoản mới, vào mục Người dùng → bấm "Cấp CTV"
                   </span>
                 </div>
-                <div className="overflow-x-auto">
+                <div
+                  className={`overflow-x-auto transition-opacity duration-150 ${
+                    stockLoading ? 'opacity-55 pointer-events-none' : 'opacity-100'
+                  }`}
+                >
                   <table className="w-full text-xs sm:text-sm text-left">
                     <thead className="bg-slate-50 dark:bg-slate-800 text-xs uppercase text-slate-500">
                       <tr>
@@ -2318,13 +2591,20 @@ export const AdminPage: React.FC = () => {
                   page={stockPage}
                   totalPages={stockTotalPages}
                   totalItems={stockTotal}
-                  onPageChange={(p) => fetchAdminStock({ page: p })}
+                  onPageChange={(p) => {
+                    fetchAdminStock({ page: p });
+                    stockSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
                 />
               </div>
 
               <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
                 <h3 className="font-nav font-bold text-sm">LỊCH SỬ BÁN ACC CỘNG TÁC VIÊN ({ctvData.recentSales.length})</h3>
-                <div className="overflow-x-auto">
+                <div
+                  className={`overflow-x-auto transition-opacity duration-150 ${
+                    stockLoading ? 'opacity-55 pointer-events-none' : 'opacity-100'
+                  }`}
+                >
                   <table className="w-full text-xs text-left">
                     <thead className="bg-slate-50 dark:bg-slate-800 uppercase text-slate-500">
                       <tr>
@@ -2385,7 +2665,10 @@ export const AdminPage: React.FC = () => {
                   page={stockPage}
                   totalPages={stockTotalPages}
                   totalItems={stockTotal}
-                  onPageChange={(p) => fetchAdminStock({ page: p })}
+                  onPageChange={(p) => {
+                    fetchAdminStock({ page: p });
+                    stockSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
                 />
               </div>
             </div>
@@ -3107,6 +3390,7 @@ export const AdminPage: React.FC = () => {
               </table>
             </div>
           )}
+          </div>
         </main>
       </div>
 

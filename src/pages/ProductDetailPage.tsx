@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -49,7 +49,9 @@ export const ProductDetailPage: React.FC = () => {
   const { user, settings, openAuthModal, refreshAuth, pushToast, setLoading } = useApp();
   const [product, setProduct] = useState<ProductDetail | null>(null);
   const [items, setItems] = useState<AccountCardData[]>([]);
+  const [fetching, setFetching] = useState(false);
   const [error, setError] = useState('');
+  const gridTopRef = useRef<HTMLDivElement>(null);
 
   // Filter Bar states + server pagination
   const [sortBy, setSortBy] = useState('default');
@@ -74,7 +76,9 @@ export const ProductDetailPage: React.FC = () => {
     q?: string;
   }) {
     if (!slug) return;
-    setLoading(true);
+    const isInitial = !product || product.slug !== slug;
+    if (isInitial) setLoading(true);
+    else setFetching(true);
     setError('');
     const targetPage = opts?.page ?? page;
     const sort = opts?.sort ?? sortBy;
@@ -103,6 +107,7 @@ export const ProductDetailPage: React.FC = () => {
       setError(err instanceof Error ? err.message : 'Không tải được sản phẩm.');
     } finally {
       setLoading(false);
+      setFetching(false);
     }
   }
 
@@ -173,7 +178,18 @@ export const ProductDetailPage: React.FC = () => {
   }
 
   if (!product) {
-    return <div className="py-16 text-center text-sm text-slate-500 font-body">Đang tải danh sách tài khoản...</div>;
+    return (
+      <div className="space-y-6 font-body animate-pulse">
+        <div className="h-8 w-44 rounded-xl bg-slate-200 dark:bg-slate-800" />
+        <div className="h-24 rounded-2xl bg-slate-200 dark:bg-slate-800" />
+        <div className="h-20 rounded-2xl bg-slate-200 dark:bg-slate-800" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {Array.from({ length: 8 }).map((_, i) => (
+            <div key={i} className="h-64 rounded-xl bg-slate-200 dark:bg-slate-800" />
+          ))}
+        </div>
+      </div>
+    );
   }
 
   const isServiceOrItem = product.type === 'service' || product.type === 'item';
@@ -282,7 +298,7 @@ export const ProductDetailPage: React.FC = () => {
       ) : (
         <>
           {/* Filter Bar */}
-          <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 p-4">
+          <div ref={gridTopRef} className="scroll-mt-20 bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 p-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
               <div className="lg:col-span-4">
                 <label className="block text-[11px] font-bold uppercase text-blue-600 mb-1">
@@ -361,7 +377,11 @@ export const ProductDetailPage: React.FC = () => {
             </div>
           ) : (
             <div className="space-y-5">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-start">
+              <div
+                className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-start transition-opacity duration-150 ${
+                  fetching ? 'opacity-55 pointer-events-none' : 'opacity-100'
+                }`}
+              >
                 {filteredItems.map((acc, idx) => (
                   <AccountCard key={acc.id} item={acc} productSlug={product.slug} colorSeed={idx} />
                 ))}
@@ -372,7 +392,7 @@ export const ProductDetailPage: React.FC = () => {
                 totalItems={totalItems}
                 onPageChange={(p) => {
                   loadProduct({ page: p });
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                  gridTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }}
               />
             </div>

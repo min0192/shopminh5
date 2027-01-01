@@ -84,11 +84,15 @@ export const CtvPage: React.FC = () => {
     }>
   >([]);
   const [stockFilterType, setStockFilterType] = useState<string>('');
+  const [stockStatusFilter, setStockStatusFilter] = useState<string>('');
   const [stockCheckFilter, setStockCheckFilter] = useState<string>('');
   const [stockSearch, setStockSearch] = useState<string>('');
   const [stockPage, setStockPage] = useState<number>(1);
   const [stockTotal, setStockTotal] = useState<number>(0);
   const [stockTotalPages, setStockTotalPages] = useState<number>(1);
+  const [stockLoading, setStockLoading] = useState<boolean>(false);
+  const stockSectionRef = useRef<HTMLDivElement>(null);
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [viewingStock, setViewingStock] = useState<StockDetailItem | null>(null);
   const [checkingIds, setCheckingIds] = useState<Record<number, boolean>>({});
   const [batchChecking, setBatchChecking] = useState(false);
@@ -99,12 +103,29 @@ export const CtvPage: React.FC = () => {
     credentials: '',
     previewImage: '/art/demo-acc.jpg',
     accountType: 'log' as 'reg' | 'log',
-    sellerPrice: 500000,
-    note: 'Hỗ trợ góp 50% nhận acc chơi trước | Ấn thẳng vào ảnh để xem rõ hơn | Thông tin Đổi được Mật khẩu và số điện thoại',
+    sellerPrice: 0,
+    note: '',
   });
   const [bulkLines, setBulkLines] = useState('');
+  const [submittingStock, setSubmittingStock] = useState(false);
+  const [stockNotice, setStockNotice] = useState('');
   const [uploadingImg, setUploadingImg] = useState(false);
   const [pendingAccFile, setPendingAccFile] = useState<{ file: File; previewUrl: string } | null>(null);
+
+  function resetCtvStockForm() {
+    if (pendingAccFile) {
+      URL.revokeObjectURL(pendingAccFile.previewUrl);
+      setPendingAccFile(null);
+    }
+    setSingleAcc((prev) => ({
+      ...prev,
+      credentials: '',
+      previewImage: '/art/demo-acc.jpg',
+      sellerPrice: 0,
+      note: '',
+    }));
+    setBulkLines('');
+  }
   const [editingStock, setEditingStock] = useState<{
     id: number;
     credentials: string;
@@ -167,11 +188,13 @@ export const CtvPage: React.FC = () => {
 
   async function fetchCtvStock(opts?: {
     page?: number;
+    status?: string;
     accountType?: string;
     checkStatus?: string;
     q?: string;
   }) {
     const page = opts?.page !== undefined ? opts.page : stockPage;
+    const status = opts?.status !== undefined ? opts.status : stockStatusFilter;
     const accountType = opts?.accountType !== undefined ? opts.accountType : stockFilterType;
     const checkStatus = opts?.checkStatus !== undefined ? opts.checkStatus : stockCheckFilter;
     const q = opts?.q !== undefined ? opts.q : stockSearch;
@@ -179,20 +202,26 @@ export const CtvPage: React.FC = () => {
     const params = new URLSearchParams();
     params.set('page', String(page));
     params.set('limit', '30');
+    if (status) params.set('status', status);
     if (accountType) params.set('accountType', accountType);
     if (checkStatus) params.set('checkStatus', checkStatus);
     if (q.trim()) params.set('q', q.trim());
 
-    const st = await apiFetch<{
-      items: typeof stockItems;
-      total: number;
-      page: number;
-      totalPages: number;
-    }>(`/api/ctv/stock?${params.toString()}`);
-    setStockItems(st.items);
-    setStockTotal(st.total ?? st.items.length);
-    setStockPage(st.page ?? page);
-    setStockTotalPages(st.totalPages ?? 1);
+    setStockLoading(true);
+    try {
+      const st = await apiFetch<{
+        items: typeof stockItems;
+        total: number;
+        page: number;
+        totalPages: number;
+      }>(`/api/ctv/stock?${params.toString()}`);
+      setStockItems(st.items);
+      setStockTotal(st.total ?? st.items.length);
+      setStockPage(st.page ?? page);
+      setStockTotalPages(st.totalPages ?? 1);
+    } finally {
+      setStockLoading(false);
+    }
   }
 
   async function loadTab(currentTab: CtvTab) {
@@ -429,6 +458,7 @@ export const CtvPage: React.FC = () => {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 space-y-6">
+          <div key={tab} className="page-enter space-y-6">
           {/* 1. OVERVIEW */}
           {tab === 'overview' && overview && (
             <div className="space-y-6">
@@ -509,7 +539,11 @@ export const CtvPage: React.FC = () => {
                   );
                 })()}
 
-                <div className="overflow-x-auto">
+                <div
+                  className={`overflow-x-auto transition-opacity duration-150 ${
+                    stockLoading ? 'opacity-55 pointer-events-none' : 'opacity-100'
+                  }`}
+                >
                   <table className="w-full text-xs sm:text-sm text-left">
                     <thead className="bg-slate-50 dark:bg-slate-800 text-xs uppercase text-slate-500">
                       <tr>
@@ -531,13 +565,6 @@ export const CtvPage: React.FC = () => {
                     </tbody>
                   </table>
                 </div>
-
-                <Pagination
-                  page={stockPage}
-                  totalPages={stockTotalPages}
-                  totalItems={stockTotal}
-                  onPageChange={(p) => fetchCtvStock({ page: p })}
-                />
               </div>
             </div>
           )}
@@ -610,8 +637,10 @@ export const CtvPage: React.FC = () => {
                       <label className="block font-bold mb-1">Giá gốc nhận về (VNĐ)</label>
                       <input
                         type="number"
-                        value={singleAcc.sellerPrice}
-                        onChange={(e) => setSingleAcc({ ...singleAcc, sellerPrice: Number(e.target.value) })}
+                        min={1000}
+                        placeholder="Nhập giá gốc (VNĐ)..."
+                        value={singleAcc.sellerPrice || ''}
+                        onChange={(e) => setSingleAcc({ ...singleAcc, sellerPrice: Number(e.target.value) || 0 })}
                         className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                       />
                       <div className="mt-1 text-[11px] font-bold text-blue-600">
@@ -679,35 +708,55 @@ export const CtvPage: React.FC = () => {
                         rows={2}
                         value={singleAcc.note}
                         onChange={(e) => setSingleAcc({ ...singleAcc, note: e.target.value })}
+                        placeholder="Để trống để dùng ghi chú mặc định (Hỗ trợ góp 50%...)"
                         className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                       />
                     </div>
                   </div>
+                  {stockNotice && (
+                    <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center justify-between gap-2">
+                      <span>{stockNotice}</span>
+                      <button
+                        type="button"
+                        onClick={() => setStockNotice('')}
+                        className="text-emerald-600 hover:text-emerald-800 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                   <button
                     type="button"
-                    disabled={uploadingImg || allowedProducts.length === 0}
+                    disabled={uploadingImg || submittingStock || allowedProducts.length === 0}
                     onClick={async () => {
                       const pid = selectedProdId || allowedProducts[0]?.id;
                       if (!pid) return;
-                      let finalImg = singleAcc.previewImage;
-                      if (pendingAccFile) {
-                        const uploadedUrl = await uploadImageFile(pendingAccFile.file);
-                        if (!uploadedUrl) return;
-                        finalImg = uploadedUrl;
-                        URL.revokeObjectURL(pendingAccFile.previewUrl);
-                        setPendingAccFile(null);
+                      setSubmittingStock(true);
+                      try {
+                        let finalImg = singleAcc.previewImage;
+                        if (pendingAccFile) {
+                          const uploadedUrl = await uploadImageFile(pendingAccFile.file);
+                          if (!uploadedUrl) return;
+                          finalImg = uploadedUrl;
+                        }
+                        const res = await apiFetch<{ itemCode: string; displayPrice: number }>('/api/ctv/stock/create', {
+                          method: 'POST',
+                          body: JSON.stringify({ productId: pid, ...singleAcc, previewImage: finalImg }),
+                        });
+                        const msg = `Đã tải acc #${res.itemCode} lên kho thành công! Giá web (+10%): ${formatVnd(res.displayPrice)}`;
+                        resetCtvStockForm();
+                        setStockNotice(msg);
+                        pushToast('success', msg);
+                        await loadTab('stock');
+                      } catch (err) {
+                        pushToast('error', err instanceof Error ? err.message : 'Lỗi thêm tài khoản vào kho.');
+                      } finally {
+                        setSubmittingStock(false);
                       }
-                      const res = await apiFetch<{ displayPrice: number }>('/api/ctv/stock/create', {
-                        method: 'POST',
-                        body: JSON.stringify({ productId: pid, ...singleAcc, previewImage: finalImg }),
-                      });
-                      setSingleAcc({ ...singleAcc, credentials: '', previewImage: finalImg });
-                      pushToast('success', `Đã thêm vào kho! Giá web (+10%): ${formatVnd(res.displayPrice)}`);
-                      loadTab('stock');
                     }}
                     className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer disabled:opacity-60"
                   >
-                    {uploadingImg ? 'ĐANG TẢI ẢNH...' : '+ ĐĂNG TÀI KHOẢN VÀO KHO'}
+                    {uploadingImg ? 'ĐANG TẢI ẢNH...' : submittingStock ? 'ĐANG LƯU...' : '+ ĐĂNG TÀI KHOẢN VÀO KHO'}
                   </button>
                 </div>
 
@@ -728,46 +777,52 @@ export const CtvPage: React.FC = () => {
                   </div>
                   <button
                     type="button"
-                    disabled={uploadingImg || allowedProducts.length === 0}
+                    disabled={uploadingImg || submittingStock || allowedProducts.length === 0}
                     onClick={async () => {
                       const pid = selectedProdId || allowedProducts[0]?.id;
                       if (!pid) return;
-                      let finalImg = singleAcc.previewImage;
-                      if (pendingAccFile) {
-                        const uploadedUrl = await uploadImageFile(pendingAccFile.file);
-                        if (!uploadedUrl) return;
-                        finalImg = uploadedUrl;
-                        URL.revokeObjectURL(pendingAccFile.previewUrl);
-                        setPendingAccFile(null);
-                        setSingleAcc((prev) => ({ ...prev, previewImage: finalImg }));
+                      setSubmittingStock(true);
+                      try {
+                        let finalImg = singleAcc.previewImage;
+                        if (pendingAccFile) {
+                          const uploadedUrl = await uploadImageFile(pendingAccFile.file);
+                          if (!uploadedUrl) return;
+                          finalImg = uploadedUrl;
+                        }
+                        const res = await apiFetch<{ count: number; displayPrice: number }>('/api/ctv/stock/bulk', {
+                          method: 'POST',
+                          body: JSON.stringify({
+                            productId: pid,
+                            lines: bulkLines,
+                            accountType: singleAcc.accountType,
+                            sellerPrice: singleAcc.sellerPrice,
+                            previewImage: finalImg,
+                            note: singleAcc.note,
+                          }),
+                        });
+                        const msg = `Đã tải lên thành công ${res.count} acc (giá web: ${formatVnd(res.displayPrice)}/acc)!`;
+                        resetCtvStockForm();
+                        setStockNotice(msg);
+                        pushToast('success', msg);
+                        await loadTab('stock');
+                      } catch (err) {
+                        pushToast('error', err instanceof Error ? err.message : 'Lỗi nhập kho hàng loạt.');
+                      } finally {
+                        setSubmittingStock(false);
                       }
-                      const res = await apiFetch<{ count: number; displayPrice: number }>('/api/ctv/stock/bulk', {
-                        method: 'POST',
-                        body: JSON.stringify({
-                          productId: pid,
-                          lines: bulkLines,
-                          accountType: singleAcc.accountType,
-                          sellerPrice: singleAcc.sellerPrice,
-                          previewImage: finalImg,
-                          note: singleAcc.note,
-                        }),
-                      });
-                      setBulkLines('');
-                      pushToast(
-                        'success',
-                        `Đã nhập ${res.count} acc (giá web: ${formatVnd(res.displayPrice)}/acc)!`
-                      );
-                      loadTab('stock');
                     }}
                     className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs cursor-pointer disabled:opacity-60"
                   >
-                    {uploadingImg ? 'ĐANG TẢI ẢNH...' : 'NHẬP HÀNG LOẠT VÀO KHO CỦA TÔI'}
+                    {uploadingImg ? 'ĐANG TẢI ẢNH...' : submittingStock ? 'ĐANG NHẬP KHO...' : 'NHẬP HÀNG LOẠT VÀO KHO CỦA TÔI'}
                   </button>
                 </div>
               </div>
 
               {/* Filter & Stock Table */}
-              <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 space-y-3">
+              <div
+                ref={stockSectionRef}
+                className="scroll-mt-4 bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 space-y-3"
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-bold">Lọc loại:</span>
@@ -794,6 +849,20 @@ export const CtvPage: React.FC = () => {
                       </button>
                     ))}
                     <select
+                      value={stockStatusFilter}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setStockStatusFilter(val);
+                        setStockPage(1);
+                        fetchCtvStock({ status: val, page: 1 });
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-semibold"
+                    >
+                      <option value="">Tất cả trạng thái</option>
+                      <option value="available">Còn hàng</option>
+                      <option value="sold">Đã bán</option>
+                    </select>
+                    <select
                       value={stockCheckFilter}
                       onChange={(e) => {
                         const val = e.target.value;
@@ -809,30 +878,60 @@ export const CtvPage: React.FC = () => {
                       <option value="INVALID_AUTH">SAI PASS / DIE</option>
                       <option value="BANNED">BỊ BAN</option>
                       <option value="NO_PLAYER">CHƯA TẠO NV</option>
+                      <option value="RATE_LIMITED">CHẶN 105/159</option>
+                      <option value="ERROR">LỖI CHECK</option>
                     </select>
                     <input
                       type="text"
                       value={stockSearch}
-                      onChange={(e) => setStockSearch(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setStockSearch(val);
+                        if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+                        searchDebounceRef.current = setTimeout(() => {
+                          setStockPage(1);
+                          fetchCtvStock({ q: val, page: 1 });
+                        }, 350);
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') {
+                          if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
                           setStockPage(1);
                           fetchCtvStock({ q: stockSearch, page: 1 });
                         }
                       }}
-                      placeholder="Tìm mã # hoặc ghi chú..."
-                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 w-44"
+                      placeholder="Tìm mã #, tài khoản, ghi chú..."
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 w-48"
                     />
                     <button
                       type="button"
                       onClick={() => {
+                        if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
                         setStockPage(1);
                         fetchCtvStock({ q: stockSearch, page: 1 });
                       }}
-                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-white font-bold cursor-pointer"
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-white font-bold cursor-pointer inline-flex items-center gap-1"
                     >
+                      {stockLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                       Tìm
                     </button>
+                    {(stockFilterType || stockStatusFilter || stockCheckFilter || stockSearch) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+                          setStockFilterType('');
+                          setStockStatusFilter('');
+                          setStockCheckFilter('');
+                          setStockSearch('');
+                          setStockPage(1);
+                          fetchCtvStock({ accountType: '', status: '', checkStatus: '', q: '', page: 1 });
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        Xóa lọc
+                      </button>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-3">
                     <button
@@ -927,7 +1026,11 @@ export const CtvPage: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="overflow-x-auto">
+                <div
+                  className={`overflow-x-auto transition-opacity duration-150 ${
+                    stockLoading ? 'opacity-55 pointer-events-none' : 'opacity-100'
+                  }`}
+                >
                   <table className="w-full text-xs text-left">
                     <thead className="bg-slate-50 dark:bg-slate-800 uppercase text-slate-500">
                       <tr>
@@ -1139,7 +1242,10 @@ export const CtvPage: React.FC = () => {
                   page={stockPage}
                   totalPages={stockTotalPages}
                   totalItems={stockTotal}
-                  onPageChange={(p) => fetchCtvStock({ page: p })}
+                  onPageChange={(p) => {
+                    fetchCtvStock({ page: p });
+                    stockSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
                 />
               </div>
             </div>
@@ -1198,6 +1304,7 @@ export const CtvPage: React.FC = () => {
               </table>
             </div>
           )}
+          </div>
         </main>
       </div>
 

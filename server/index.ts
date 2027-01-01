@@ -124,9 +124,13 @@ app.use(async (req: Request, _res: Response, next: NextFunction) => {
   }
 });
 
-// CSRF protection for mutating API requests (webhooks verify their own bearer/apikey secret)
+// CSRF protection for mutating API requests (webhooks verify their own bearer/apikey secret; /store/visit is anonymous analytics)
 app.use('/api', (req: Request, res: Response, next: NextFunction) => {
-  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method) || req.path.startsWith('/webhooks/')) {
+  if (
+    ['GET', 'HEAD', 'OPTIONS'].includes(req.method) ||
+    req.path.startsWith('/webhooks/') ||
+    req.path === '/store/visit'
+  ) {
     return next();
   }
   const cookieToken = req.cookies?.csrf_token as string | undefined;
@@ -525,17 +529,111 @@ const SYNTHETIC_RECENT_PURCHASES = [
   { minutesAgo: 585, orderCode: '#8938119', username: 'phihung_gaming', productName: 'ACC LIÊN QUÂN LOG TRÊN 5TR', price: 5800000 },
 ];
 
-app.get('/api/store/home', async (_req: Request, res: Response) => {
-  const settings = await getAllSettings();
+let siteVisitsTableReady = false;
+async function ensureSiteVisitsTable(): Promise<void> {
+  if (siteVisitsTableReady) return;
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS site_visits (
+      id SERIAL PRIMARY KEY,
+      month_key TEXT NOT NULL,
+      visit_date DATE NOT NULL DEFAULT CURRENT_DATE,
+      visitor_hash TEXT NOT NULL,
+      page_views INTEGER NOT NULL DEFAULT 1,
+      last_path TEXT NOT NULL DEFAULT '/home',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (visit_date, visitor_hash)
+    )
+  `);
+  siteVisitsTableReady = true;
+}
 
-  const { rows: topDepositsRaw } = await db.query<{ username: string; total: string | number }>(
-    `SELECT u.username, SUM(d.amount) AS total
-     FROM deposits d
-     JOIN users u ON u.id = d.user_id
-     WHERE d.status = 'approved'
-       AND DATE_TRUNC('month', d.created_at) = DATE_TRUNC('month', NOW())
-     GROUP BY d.user_id, u.username`
-  );
+app.post('/api/store/visit', async (req: Request, res: Response) => {
+  try {
+    await ensureSiteVisitsTable();
+    const visitPath = String(req.body?.path || '/home').slice(0, 120);
+    // Compute date & month in Vietnam timezone (UTC+7)
+    const vnNow = new Date(Date.now() + 7 * 3600 * 1000);
+    const visitDate = vnNow.toISOString().slice(0, 10);
+    const monthKey = visitDate.slice(0, 7);
+    const rawId = `${getClientIp(req)}|${String(req.headers['user-agent'] || '').slice(0, 160)}`;
+    const visitorHash = crypto.createHash('sha256').update(rawId).digest('hex').slice(0, 24);
+
+    await db.query(
+      `INSERT INTO site_visits (month_key, visit_date, visitor_hash, page_views, last_path)
+       VALUES ($1, $2::date, $3, 1, $4)
+       ON CONFLICT (visit_date, visitor_hash)
+       DO UPDATE SET page_views = site_visits.page_views + 1, last_path = EXCLUDED.last_path, updated_at = NOW()`,
+      [monthKey, visitDate, visitorHash, visitPath]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Visit track error:', err);
+    res.status(200).json({ ok: false });
+  }
+});
+
+app.get('/api/store/home', async (_req: Request, res: Response) => {
+  const [
+    settings,
+    { rows: topDepositsRaw },
+    { rows: recentRaw },
+    { rows: groupsRaw },
+    { rows: productsRaw },
+  ] = await Promise.all([
+    getAllSettings(),
+    db.query<{ username: string; total: string | number }>(
+      `SELECT u.username, SUM(d.amount) AS total
+       FROM deposits d
+       JOIN users u ON u.id = d.user_id
+       WHERE d.status = 'approved'
+         AND DATE_TRUNC('month', d.created_at) = DATE_TRUNC('month', NOW())
+       GROUP BY d.user_id, u.username`
+    ),
+    db.query<{
+      order_code: string;
+      price: number;
+      created_at: string;
+      username: string;
+      product_name: string;
+    }>(
+      `SELECT o.order_code, o.price, o.created_at, u.username, p.name AS product_name
+       FROM orders o
+       JOIN users u ON u.id = o.user_id
+       JOIN products p ON p.id = o.product_id
+       ORDER BY o.id DESC
+       LIMIT 12`
+    ),
+    db.query<{
+      id: number;
+      name: string;
+      has_search: number;
+      sort: number;
+    }>(`SELECT * FROM groups ORDER BY sort ASC, id ASC`),
+    db.query<{
+      id: number;
+      group_id: number;
+      name: string;
+      slug: string;
+      price: number;
+      original_price: number;
+      image: string;
+      type: string;
+      account_type_default: string;
+      category_tag: string;
+      badge_text: string;
+      can_change_password: number;
+      description: string;
+      sold_count: number;
+      available_stock: string | number;
+    }>(
+      `SELECT p.*,
+        (SELECT COUNT(*) FROM stock_items s WHERE s.product_id = p.id AND s.status = 'available') AS available_stock
+       FROM products p
+       WHERE p.active = 1
+       ORDER BY p.sort ASC, p.id ASC`
+    ),
+  ]);
 
   const mergedTopMap = new Map<string, { username: string; total: number }>();
   for (const pin of PINNED_TOP_DEPOSITS) {
@@ -559,21 +657,6 @@ app.get('/api/store/home', async (_req: Request, res: Response) => {
       total: row.total,
     }));
 
-  const { rows: recentRaw } = await db.query<{
-    order_code: string;
-    price: number;
-    created_at: string;
-    username: string;
-    product_name: string;
-  }>(
-    `SELECT o.order_code, o.price, o.created_at, u.username, p.name AS product_name
-     FROM orders o
-     JOIN users u ON u.id = o.user_id
-     JOIN products p ON p.id = o.product_id
-     ORDER BY o.id DESC
-     LIMIT 12`
-  );
-
   const realPurchases = recentRaw.map((r) => ({
     orderCode: r.order_code,
     price: r.price,
@@ -594,37 +677,6 @@ app.get('/api/store/home', async (_req: Request, res: Response) => {
   const recentPurchases = [...realPurchases, ...syntheticPurchases]
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
     .slice(0, 16);
-
-  const { rows: groupsRaw } = await db.query<{
-    id: number;
-    name: string;
-    has_search: number;
-    sort: number;
-  }>(`SELECT * FROM groups ORDER BY sort ASC, id ASC`);
-
-  const { rows: productsRaw } = await db.query<{
-    id: number;
-    group_id: number;
-    name: string;
-    slug: string;
-    price: number;
-    original_price: number;
-    image: string;
-    type: string;
-    account_type_default: string;
-    category_tag: string;
-    badge_text: string;
-    can_change_password: number;
-    description: string;
-    sold_count: number;
-    available_stock: string | number;
-  }>(
-    `SELECT p.*,
-      (SELECT COUNT(*) FROM stock_items s WHERE s.product_id = p.id AND s.status = 'available') AS available_stock
-     FROM products p
-     WHERE p.active = 1
-     ORDER BY p.sort ASC, p.id ASC`
-  );
 
   const masterLogProduct = productsRaw.find(
     (p) => p.slug === 'acc-lien-quan-log' || p.name.trim().toLowerCase() === 'acc liên quân log'
@@ -1445,68 +1497,100 @@ app.post('/api/user/affiliate/payout', requireAuth, async (req: Request, res: Re
 // ---------------- ADMIN ROUTES ----------------
 
 app.get('/api/admin/overview', requireAdmin, async (_req: Request, res: Response) => {
-  const revRow = await db.queryOne<{ s: string | number }>(
-    `SELECT COALESCE(SUM(price), 0) AS s FROM orders WHERE status = 'completed'`
-  );
-  const depRevRow = await db.queryOne<{ s: string | number }>(
-    `SELECT COALESCE(SUM(amount), 0) AS s FROM deposits WHERE status = 'approved'`
-  );
-  const ordRow = await db.queryOne<{ c: string | number }>(`SELECT COUNT(*) AS c FROM orders`);
-  const usrRow = await db.queryOne<{ c: string | number }>(`SELECT COUNT(*) AS c FROM users`);
-  const depRow = await db.queryOne<{ c: string | number }>(
-    `SELECT COUNT(*) AS c FROM deposits WHERE status = 'pending'`
-  );
-  const stkRow = await db.queryOne<{ c: string | number }>(
-    `SELECT COUNT(*) AS c FROM stock_items WHERE status = 'available'`
-  );
-
-  const { rows: orderMonthly } = await db.query<{
-    month_key: string;
-    month_label: string;
-    revenue: string | number;
-    orders_count: string | number;
-  }>(
-    `SELECT
-       TO_CHAR(DATE_TRUNC('month', created_at), 'YYYY-MM') AS month_key,
-       TO_CHAR(DATE_TRUNC('month', created_at), 'MM/YYYY') AS month_label,
-       COALESCE(SUM(price), 0) AS revenue,
-       COUNT(*) AS orders_count
-     FROM orders
-     WHERE status = 'completed'
-     GROUP BY DATE_TRUNC('month', created_at)
-     ORDER BY DATE_TRUNC('month', created_at) DESC
-     LIMIT 12`
-  );
-
-  const { rows: depositMonthly } = await db.query<{
-    month_key: string;
-    month_label: string;
-    deposit_total: string | number;
-    deposit_count: string | number;
-  }>(
-    `SELECT
-       TO_CHAR(DATE_TRUNC('month', created_at), 'YYYY-MM') AS month_key,
-       TO_CHAR(DATE_TRUNC('month', created_at), 'MM/YYYY') AS month_label,
-       COALESCE(SUM(amount), 0) AS deposit_total,
-       COUNT(*) AS deposit_count
-     FROM deposits
-     WHERE status = 'approved'
-     GROUP BY DATE_TRUNC('month', created_at)
-     ORDER BY DATE_TRUNC('month', created_at) DESC
-     LIMIT 12`
-  );
+  await ensureSiteVisitsTable();
+  const [
+    revRow,
+    depRevRow,
+    ordRow,
+    usrRow,
+    depRow,
+    stkRow,
+    { rows: orderMonthly },
+    { rows: depositMonthly },
+    { rows: visitMonthly },
+    totalVisitRow,
+    { rows: recentLogs },
+  ] = await Promise.all([
+    db.queryOne<{ s: string | number }>(`SELECT COALESCE(SUM(price), 0) AS s FROM orders WHERE status = 'completed'`),
+    db.queryOne<{ s: string | number }>(`SELECT COALESCE(SUM(amount), 0) AS s FROM deposits WHERE status = 'approved'`),
+    db.queryOne<{ c: string | number }>(`SELECT COUNT(*) AS c FROM orders`),
+    db.queryOne<{ c: string | number }>(`SELECT COUNT(*) AS c FROM users`),
+    db.queryOne<{ c: string | number }>(`SELECT COUNT(*) AS c FROM deposits WHERE status = 'pending'`),
+    db.queryOne<{ c: string | number }>(`SELECT COUNT(*) AS c FROM stock_items WHERE status = 'available'`),
+    db.query<{
+      month_key: string;
+      month_label: string;
+      revenue: string | number;
+      orders_count: string | number;
+    }>(
+      `SELECT
+         TO_CHAR(DATE_TRUNC('month', created_at), 'YYYY-MM') AS month_key,
+         TO_CHAR(DATE_TRUNC('month', created_at), 'MM/YYYY') AS month_label,
+         COALESCE(SUM(price), 0) AS revenue,
+         COUNT(*) AS orders_count
+       FROM orders
+       WHERE status = 'completed'
+       GROUP BY DATE_TRUNC('month', created_at)
+       ORDER BY DATE_TRUNC('month', created_at) DESC
+       LIMIT 12`
+    ),
+    db.query<{
+      month_key: string;
+      month_label: string;
+      deposit_total: string | number;
+      deposit_count: string | number;
+    }>(
+      `SELECT
+         TO_CHAR(DATE_TRUNC('month', created_at), 'YYYY-MM') AS month_key,
+         TO_CHAR(DATE_TRUNC('month', created_at), 'MM/YYYY') AS month_label,
+         COALESCE(SUM(amount), 0) AS deposit_total,
+         COUNT(*) AS deposit_count
+       FROM deposits
+       WHERE status = 'approved'
+       GROUP BY DATE_TRUNC('month', created_at)
+       ORDER BY DATE_TRUNC('month', created_at) DESC
+       LIMIT 12`
+    ),
+    db.query<{
+      month_key: string;
+      visits: string | number;
+      unique_visitors: string | number;
+    }>(
+      `SELECT
+         month_key,
+         COALESCE(SUM(page_views), 0) AS visits,
+         COUNT(DISTINCT visitor_hash) AS unique_visitors
+       FROM site_visits
+       GROUP BY month_key
+       ORDER BY month_key DESC
+       LIMIT 12`
+    ),
+    db.queryOne<{ total_visits: string | number }>(
+      `SELECT COALESCE(SUM(page_views), 0) AS total_visits FROM site_visits`
+    ),
+    db.query(`SELECT * FROM admin_logs ORDER BY id DESC LIMIT 10`),
+  ]);
 
   const monthlyMap = new Map<
     string,
-    { monthKey: string; monthLabel: string; orderRevenue: number; orderCount: number; depositTotal: number; depositCount: number }
+    {
+      monthKey: string;
+      monthLabel: string;
+      orderRevenue: number;
+      orderCount: number;
+      depositTotal: number;
+      depositCount: number;
+      visits: number;
+      uniqueVisitors: number;
+    }
   >();
   // Ensure the last 6 consecutive months always appear for month-over-month chart comparison
-  const now = new Date();
+  const vnNow = new Date(Date.now() + 7 * 3600 * 1000);
   let curKey = '';
   for (let i = 5; i >= 0; i--) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-    const label = `${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+    const d = new Date(Date.UTC(vnNow.getUTCFullYear(), vnNow.getUTCMonth() - i, 1));
+    const k = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+    const label = `${String(d.getUTCMonth() + 1).padStart(2, '0')}/${d.getUTCFullYear()}`;
     if (i === 0) curKey = k;
     monthlyMap.set(k, {
       monthKey: k,
@@ -1515,45 +1599,57 @@ app.get('/api/admin/overview', requireAdmin, async (_req: Request, res: Response
       orderCount: 0,
       depositTotal: 0,
       depositCount: 0,
+      visits: 0,
+      uniqueVisitors: 0,
     });
   }
 
+  const getOrCreateMonthEntry = (key: string, fallbackLabel?: string) => {
+    let entry = monthlyMap.get(key);
+    if (!entry) {
+      const [y, m] = key.split('-');
+      entry = {
+        monthKey: key,
+        monthLabel: fallbackLabel || (y && m ? `${m}/${y}` : key),
+        orderRevenue: 0,
+        orderCount: 0,
+        depositTotal: 0,
+        depositCount: 0,
+        visits: 0,
+        uniqueVisitors: 0,
+      };
+      monthlyMap.set(key, entry);
+    }
+    return entry;
+  };
+
   for (const r of orderMonthly) {
-    const entry = monthlyMap.get(r.month_key) || {
-      monthKey: r.month_key,
-      monthLabel: r.month_label,
-      orderRevenue: 0,
-      orderCount: 0,
-      depositTotal: 0,
-      depositCount: 0,
-    };
+    const entry = getOrCreateMonthEntry(r.month_key, r.month_label);
     entry.orderRevenue = Number(r.revenue || 0);
     entry.orderCount = Number(r.orders_count || 0);
-    monthlyMap.set(r.month_key, entry);
   }
   for (const r of depositMonthly) {
-    const entry = monthlyMap.get(r.month_key) || {
-      monthKey: r.month_key,
-      monthLabel: r.month_label,
-      orderRevenue: 0,
-      orderCount: 0,
-      depositTotal: 0,
-      depositCount: 0,
-    };
+    const entry = getOrCreateMonthEntry(r.month_key, r.month_label);
     entry.depositTotal = Number(r.deposit_total || 0);
     entry.depositCount = Number(r.deposit_count || 0);
-    monthlyMap.set(r.month_key, entry);
+  }
+  for (const r of visitMonthly) {
+    const entry = getOrCreateMonthEntry(r.month_key);
+    entry.visits = Number(r.visits || 0);
+    entry.uniqueVisitors = Number(r.unique_visitors || 0);
   }
 
   const monthlyStats = Array.from(monthlyMap.values()).sort((a, b) => b.monthKey.localeCompare(a.monthKey));
   const currentMonth = monthlyMap.get(curKey)!;
-  const { rows: recentLogs } = await db.query(`SELECT * FROM admin_logs ORDER BY id DESC LIMIT 10`);
 
   res.json({
     totalRevenue: Number(revRow?.s || 0),
     totalApprovedDeposits: Number(depRevRow?.s || 0),
     currentMonthRevenue: currentMonth.orderRevenue,
     currentMonthDeposits: currentMonth.depositTotal,
+    currentMonthVisits: currentMonth.visits,
+    currentMonthUniqueVisitors: currentMonth.uniqueVisitors,
+    totalVisits: Number(totalVisitRow?.total_visits || 0),
     monthlyStats,
     totalOrders: Number(ordRow?.c || 0),
     totalUsers: Number(usrRow?.c || 0),
@@ -1712,9 +1808,9 @@ app.delete('/api/admin/products/:id', requireAdmin, async (req: Request, res: Re
 function buildStockFilterWhere(opts: {
   productId?: number;
   sellerId?: number;
+  status?: string;
   accountType?: string;
   checkStatus?: string;
-  q?: string;
   onlyAvailable?: boolean;
 }) {
   const clauses: string[] = [];
@@ -1722,6 +1818,9 @@ function buildStockFilterWhere(opts: {
 
   if (opts.onlyAvailable) {
     clauses.push(`s.status = 'available'`);
+  } else if (opts.status && ['available', 'sold'].includes(opts.status)) {
+    params.push(opts.status);
+    clauses.push(`s.status = $${params.length}`);
   }
   if (opts.productId && opts.productId > 0) {
     params.push(opts.productId);
@@ -1741,15 +1840,32 @@ function buildStockFilterWhere(opts: {
     params.push(opts.checkStatus);
     clauses.push(`s.check_status = $${params.length}`);
   }
-  const search = String(opts.q || '').trim();
-  if (search) {
-    params.push(`%${search}%`);
-    const p = `$${params.length}`;
-    clauses.push(`(s.item_code ILIKE ${p} OR s.note ILIKE ${p} OR s.check_message ILIKE ${p})`);
-  }
 
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   return { where, params };
+}
+
+function stockMatchesQuery(
+  row: {
+    item_code?: unknown;
+    data_plain: string;
+    product_name?: unknown;
+    seller_username?: unknown;
+    note?: unknown;
+    check_message?: unknown;
+  },
+  qLower: string
+): boolean {
+  if (!qLower) return true;
+  const haystacks = [
+    String(row.item_code || ''),
+    row.data_plain,
+    String(row.product_name || ''),
+    String(row.seller_username || ''),
+    String(row.note || ''),
+    String(row.check_message || ''),
+  ];
+  return haystacks.some((h) => h.toLowerCase().includes(qLower));
 }
 
 async function queryAvailableStockIds(opts: {
@@ -1760,19 +1876,44 @@ async function queryAvailableStockIds(opts: {
   q?: string;
 }): Promise<number[]> {
   const { where, params } = buildStockFilterWhere({ ...opts, onlyAvailable: true });
-  const { rows } = await db.query<{ id: number }>(
-    `SELECT s.id
+  const qLower = String(opts.q || '').trim().toLowerCase().replace(/^#/, '');
+  if (!qLower) {
+    const { rows } = await db.query<{ id: number }>(
+      `SELECT s.id
+       FROM stock_items s
+       ${where}
+       ORDER BY (CASE WHEN COALESCE(s.check_status, '') = '' THEN 0 ELSE 1 END) ASC, s.id DESC`,
+      params
+    );
+    return rows.map((r) => r.id);
+  }
+
+  const { rows } = await db.query<Record<string, unknown>>(
+    `SELECT s.id, s.item_code, s.data_enc, s.note, s.check_message, p.name AS product_name, u.username AS seller_username
      FROM stock_items s
+     JOIN products p ON p.id = s.product_id
+     LEFT JOIN users u ON u.id = s.seller_id
      ${where}
      ORDER BY (CASE WHEN COALESCE(s.check_status, '') = '' THEN 0 ELSE 1 END) ASC, s.id DESC`,
     params
   );
-  return rows.map((r) => r.id);
+  return rows
+    .filter((r) =>
+      stockMatchesQuery(
+        {
+          ...r,
+          data_plain: decryptSensitive(String(r.data_enc || '')),
+        },
+        qLower
+      )
+    )
+    .map((r) => Number(r.id));
 }
 
 async function queryPaginatedStock(opts: {
   productId?: number;
   sellerId?: number;
+  status?: string;
   accountType?: string;
   checkStatus?: string;
   q?: string;
@@ -1781,26 +1922,56 @@ async function queryPaginatedStock(opts: {
 }) {
   const page = Math.max(1, Number(opts.page) || 1);
   const limit = Math.min(100, Math.max(1, Number(opts.limit) || 30));
-  const offset = (page - 1) * limit;
-
   const { where, params } = buildStockFilterWhere(opts);
-  const countRow = await db.queryOne<{ c: string | number }>(
-    `SELECT COUNT(*) AS c FROM stock_items s ${where}`,
-    params
-  );
+  const qLower = String(opts.q || '').trim().toLowerCase().replace(/^#/, '');
+
+  if (qLower) {
+    const { rows: allRows } = await db.query<Record<string, unknown>>(
+      `SELECT s.*, p.name AS product_name, u.username AS seller_username
+       FROM stock_items s
+       JOIN products p ON p.id = s.product_id
+       LEFT JOIN users u ON u.id = s.seller_id
+       ${where}
+       ORDER BY s.id DESC`,
+      params
+    );
+    const matched = allRows
+      .map((i) => ({
+        ...i,
+        data_plain: decryptSensitive(String(i.data_enc || '')),
+        data_enc: undefined,
+      }))
+      .filter((row) => stockMatchesQuery(row, qLower));
+
+    const total = matched.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const safePage = Math.min(page, totalPages);
+    const offset = (safePage - 1) * limit;
+    return {
+      items: matched.slice(offset, offset + limit),
+      total,
+      page: safePage,
+      limit,
+      totalPages,
+    };
+  }
+
+  const offset = (page - 1) * limit;
+  const [countRow, { rows: items }] = await Promise.all([
+    db.queryOne<{ c: string | number }>(`SELECT COUNT(*) AS c FROM stock_items s ${where}`, params),
+    db.query<Record<string, unknown>>(
+      `SELECT s.*, p.name AS product_name, u.username AS seller_username
+       FROM stock_items s
+       JOIN products p ON p.id = s.product_id
+       LEFT JOIN users u ON u.id = s.seller_id
+       ${where}
+       ORDER BY s.id DESC
+       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, limit, offset]
+    ),
+  ]);
   const total = Number(countRow?.c || 0);
   const totalPages = Math.max(1, Math.ceil(total / limit));
-
-  const { rows: items } = await db.query<Record<string, unknown>>(
-    `SELECT s.*, p.name AS product_name, u.username AS seller_username
-     FROM stock_items s
-     JOIN products p ON p.id = s.product_id
-     LEFT JOIN users u ON u.id = s.seller_id
-     ${where}
-     ORDER BY s.id DESC
-     LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
-    [...params, limit, offset]
-  );
 
   return {
     items: items.map((i) => ({
@@ -1829,6 +2000,7 @@ app.get('/api/admin/stock/:productId/available-ids', requireAdmin, async (req: R
 app.get('/api/admin/stock/:productId', requireAdmin, async (req: Request, res: Response) => {
   const result = await queryPaginatedStock({
     productId: Number(req.params.productId),
+    status: String(req.query.status || ''),
     accountType: String(req.query.accountType || ''),
     checkStatus: String(req.query.checkStatus || ''),
     q: String(req.query.q || ''),
@@ -1837,6 +2009,9 @@ app.get('/api/admin/stock/:productId', requireAdmin, async (req: Request, res: R
   });
   res.json(result);
 });
+
+const DEFAULT_STOCK_NOTE =
+  'Hỗ trợ góp 50% nhận acc chơi trước | Ấn thẳng vào ảnh để xem rõ hơn | Thông tin Đổi được Mật khẩu và số điện thoại';
 
 app.post('/api/admin/stock/create', requireAdmin, async (req: Request, res: Response) => {
   const {
@@ -1860,6 +2035,7 @@ app.post('/api/admin/stock/create', requireAdmin, async (req: Request, res: Resp
   if (!Number.isFinite(numPrice) || numPrice <= 0) {
     return res.status(400).json({ error: 'Giá tài khoản phải lớn hơn 0.' });
   }
+  const resolvedNote = String(note || '').trim() || DEFAULT_STOCK_NOTE;
 
   const itemCode = String(Math.floor(10000000 + Math.random() * 89999999));
   const r = await db.queryOne<{ id: number }>(
@@ -1876,7 +2052,7 @@ app.post('/api/admin/stock/create', requireAdmin, async (req: Request, res: Resp
       numPrice,
       encryptSensitive(String(credentials).trim()),
       String(previewImage || '/art/demo-acc.jpg').trim(),
-      String(note).trim(),
+      resolvedNote,
     ]
   );
   await logAdmin(req.user!, 'CREATE_STOCK_ACC', `#${itemCode}`, `Thêm acc ${accountType} giá ${numPrice} ₫`);
@@ -1888,9 +2064,9 @@ app.post('/api/admin/stock/bulk', requireAdmin, async (req: Request, res: Respon
     productId,
     lines,
     accountType = 'log',
-    price = 500000,
+    price,
     previewImage = '/art/demo-acc.jpg',
-    note = 'Thông tin Đổi được Mật khẩu và số điện thoại',
+    note = '',
     rankInfo = 'Cao Thủ',
     skinsCount = 30,
     championsCount = 50,
@@ -1903,6 +2079,11 @@ app.post('/api/admin/stock/bulk', requireAdmin, async (req: Request, res: Respon
   if (!['reg', 'log', 'tui_mu'].includes(accountType)) {
     return res.status(400).json({ error: 'Loại phải là reg, log hoặc tui_mu.' });
   }
+  const numPrice = Number(price);
+  if (!Number.isFinite(numPrice) || numPrice <= 0) {
+    return res.status(400).json({ error: 'Giá tài khoản phải lớn hơn 0.' });
+  }
+  const resolvedNote = String(note || '').trim() || DEFAULT_STOCK_NOTE;
 
   let count = 0;
   await db.withTransaction(async (tx) => {
@@ -1920,10 +2101,10 @@ app.post('/api/admin/stock/bulk', requireAdmin, async (req: Request, res: Respon
           String(rankInfo),
           Number(skinsCount) || 0,
           Number(championsCount) || 0,
-          Number(price) || 0,
+          numPrice,
           encryptSensitive(line),
           String(previewImage || '/art/demo-acc.jpg'),
-          String(note),
+          resolvedNote,
         ]
       );
     }
@@ -2843,6 +3024,7 @@ app.get('/api/ctv/stock/available-ids', requireCtv, async (req: Request, res: Re
 app.get('/api/ctv/stock', requireCtv, async (req: Request, res: Response) => {
   const result = await queryPaginatedStock({
     sellerId: req.user!.id,
+    status: String(req.query.status || ''),
     accountType: String(req.query.accountType || ''),
     checkStatus: String(req.query.checkStatus || ''),
     q: String(req.query.q || ''),
@@ -2892,6 +3074,7 @@ app.post('/api/ctv/stock/create', requireCtv, async (req: Request, res: Response
     return res.status(400).json({ error: 'Giá gốc nhận về phải lớn hơn 0.' });
   }
   const displayPrice = Math.round(basePrice * 1.1);
+  const resolvedNote = String(note || '').trim() || DEFAULT_STOCK_NOTE;
   const itemCode = String(Math.floor(10000000 + Math.random() * 89999999));
 
   const r = await db.queryOne<{ id: number }>(
@@ -2910,7 +3093,7 @@ app.post('/api/ctv/stock/create', requireCtv, async (req: Request, res: Response
       basePrice,
       encryptSensitive(String(credentials).trim()),
       String(previewImage || '/art/demo-acc.jpg').trim(),
-      String(note).trim(),
+      resolvedNote,
     ]
   );
   res.status(201).json({ id: r!.id, itemCode, sellerPrice: basePrice, displayPrice });
@@ -2923,7 +3106,7 @@ app.post('/api/ctv/stock/bulk', requireCtv, async (req: Request, res: Response) 
     accountType = 'log',
     sellerPrice,
     previewImage = '/art/demo-acc.jpg',
-    note = 'Thông tin Đổi được Mật khẩu và số điện thoại',
+    note = '',
     rankInfo = 'Cao Thủ',
     skinsCount = 30,
     championsCount = 50,
@@ -2936,6 +3119,7 @@ app.post('/api/ctv/stock/bulk', requireCtv, async (req: Request, res: Response) 
     return res.status(400).json({ error: 'Giá gốc nhận về phải lớn hơn 0.' });
   }
   const displayPrice = Math.round(basePrice * 1.1);
+  const resolvedNote = String(note || '').trim() || DEFAULT_STOCK_NOTE;
   const rawLines = String(lines || '')
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -2965,7 +3149,7 @@ app.post('/api/ctv/stock/bulk', requireCtv, async (req: Request, res: Response) 
           basePrice,
           encryptSensitive(line),
           String(previewImage || '/art/demo-acc.jpg'),
-          String(note),
+          resolvedNote,
         ]
       );
     }

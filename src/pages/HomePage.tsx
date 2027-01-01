@@ -56,9 +56,11 @@ interface HomeResponse {
   groups: ProductGroup[];
 }
 
+let cachedHomeData: HomeResponse | null = null;
+
 export const HomePage: React.FC = () => {
   const { setLoading } = useApp();
-  const [data, setData] = useState<HomeResponse | null>(null);
+  const [data, setData] = useState<HomeResponse | null>(cachedHomeData);
   const [groupQueries, setGroupQueries] = useState<Record<number, string>>({});
   const [showWelcomePopup, setShowWelcomePopup] = useState(() => {
     return !sessionStorage.getItem('nexus_welcome_ack');
@@ -66,13 +68,15 @@ export const HomePage: React.FC = () => {
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
+    const isCold = !cachedHomeData;
+    if (isCold) setLoading(true);
     apiFetch<HomeResponse>('/api/store/home')
       .then((res) => {
+        cachedHomeData = res;
         if (active) setData(res);
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (active && isCold) setLoading(false);
       });
     return () => {
       active = false;

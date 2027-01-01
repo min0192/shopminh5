@@ -17,6 +17,19 @@ export async function seedIfEmpty(): Promise<void> {
   await db.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS seller_id INTEGER REFERENCES users(id) ON DELETE SET NULL`);
   await db.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS seller_payout INTEGER NOT NULL DEFAULT 0`);
   await db.query(`
+    CREATE TABLE IF NOT EXISTS site_visits (
+      id SERIAL PRIMARY KEY,
+      month_key TEXT NOT NULL,
+      visit_date DATE NOT NULL DEFAULT CURRENT_DATE,
+      visitor_hash TEXT NOT NULL,
+      page_views INTEGER NOT NULL DEFAULT 1,
+      last_path TEXT NOT NULL DEFAULT '/home',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (visit_date, visitor_hash)
+    )
+  `);
+  await db.query(`
     DO $$
     BEGIN
       IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'users_role_check') THEN

@@ -68,8 +68,19 @@
   100% { opacity: 0.18; }
 }
 
-html {
-  scroll-behavior: smooth;
+@keyframes page-enter-fade {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.page-enter {
+  animation: page-enter-fade 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 body {
@@ -197,7 +208,6 @@ html.grayscale-mode {
   opacity: 0;
   transition: opacity 0.2s ease;
   pointer-events: none;
-  animation: spin-border 2s linear infinite;
 }
 .deposit-row:hover {
   transform: scale(1.03);
@@ -206,6 +216,7 @@ html.grayscale-mode {
 }
 .deposit-row:hover::before {
   opacity: 1;
+  animation: spin-border 2s linear infinite;
 }
 
 .rank-1 {
