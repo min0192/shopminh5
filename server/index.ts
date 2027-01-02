@@ -50,7 +50,7 @@ declare global {
 const app = express();
 app.set('trust proxy', true);
 
-app.use(['/api/admin/upload', '/api/ctv/upload'], express.json({ limit: '8mb' }));
+app.use(['/api/admin/upload', '/api/ctv/upload'], express.json({ limit: '15mb' }));
 app.use(express.json({ limit: '256kb' }));
 app.use(cookieParser());
 
@@ -2084,8 +2084,10 @@ app.post('/api/admin/stock/bulk', requireAdmin, async (req: Request, res: Respon
   const rawLines = String(lines || '')
     .split(/\r?\n/)
     .map((l) => l.trim())
-    .filter(Boolean);
-  if (!rawLines.length) return res.status(400).json({ error: 'Vui lòng nhập ít nhất 1 dòng tài khoản|mật khẩu.' });
+    .filter((l) => l.includes('|'));
+  if (!rawLines.length) {
+    return res.status(400).json({ error: 'Vui lòng nhập ít nhất 1 dòng tài khoản|mật khẩu hợp lệ (có dấu |).' });
+  }
   if (!['reg', 'log', 'tui_mu'].includes(accountType)) {
     return res.status(400).json({ error: 'Loại phải là reg, log hoặc tui_mu.' });
   }
@@ -2855,14 +2857,14 @@ app.get('/api/admin/logs', requireAdmin, async (_req: Request, res: Response) =>
 
 // Shared Cloud Image Upload helper (Cloudinary -> ImgBB)
 async function uploadCloudImage(dataUrl: string): Promise<{ status: number; body: Record<string, unknown> }> {
-  const match = String(dataUrl).match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)$/);
+  const match = String(dataUrl).match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)$/i);
   if (!match) {
     return { status: 400, body: { error: 'Định dạng ảnh không hợp lệ (chỉ hỗ trợ PNG, JPG, WEBP, GIF).' } };
   }
   const base64Data = match[2];
   const buf = Buffer.from(base64Data, 'base64');
-  if (buf.length > 5 * 1024 * 1024) {
-    return { status: 400, body: { error: 'Ảnh vượt quá giới hạn 5MB.' } };
+  if (buf.length > 10 * 1024 * 1024) {
+    return { status: 400, body: { error: 'Ảnh vượt quá giới hạn 10MB.' } };
   }
 
   const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
@@ -3543,6 +3545,18 @@ function registerInstallmentRoutes(
 
 registerInstallmentRoutes('/api/admin/installments', requireAdmin, true);
 registerInstallmentRoutes('/api/ctv/installments', requireCtv, true);
+
+app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  const anyErr = err as { type?: string; status?: number; message?: string };
+  if (anyErr?.type === 'entity.too.large' || anyErr?.status === 413) {
+    return res.status(413).json({ error: 'Ảnh hoặc dữ liệu gửi lên vượt quá dung lượng cho phép (tối đa 10MB).' });
+  }
+  if (anyErr?.status && anyErr.status >= 400 && anyErr.status < 500) {
+    return res.status(anyErr.status).json({ error: anyErr.message || 'Yêu cầu không hợp lệ.' });
+  }
+  console.error('Unhandled API error:', err);
+  return res.status(500).json({ error: anyErr?.message || 'Lỗi máy chủ nội bộ.' });
+});
 
 export { app };
 export default app;

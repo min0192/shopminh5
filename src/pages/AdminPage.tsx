@@ -173,7 +173,7 @@ export const AdminPage: React.FC = () => {
   });
   const [bulkLines, setBulkLines] = useState('');
   const [submittingStock, setSubmittingStock] = useState(false);
-  const [stockNotice, setStockNotice] = useState('');
+  const [stockNotice, setStockNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   function resetStockForm() {
     if (pendingAccFile) {
@@ -419,10 +419,11 @@ export const AdminPage: React.FC = () => {
           setNewProd((p) => ({ ...p, group_id: res.groups[0].id }));
         }
         if (currentTab === 'stock') {
-          await fetchAdminStock({ productId: selectedProdId, page: stockPage });
-          if (!selectedProdId && res.products[0]) {
-            setSelectedProdId(res.products[0].id);
+          const nextPid = selectedProdId || res.products[0]?.id || 0;
+          if (!selectedProdId && nextPid) {
+            setSelectedProdId(nextPid);
           }
+          await fetchAdminStock({ productId: nextPid, page: stockPage });
         }
       } else if (currentTab === 'deposits') {
         const q = new URLSearchParams();
@@ -1272,7 +1273,12 @@ export const AdminPage: React.FC = () => {
                       <label className="block font-bold mb-1">Danh mục sản phẩm</label>
                       <select
                         value={selectedProdId || products[0]?.id || 1}
-                        onChange={(e) => setSelectedProdId(Number(e.target.value))}
+                        onChange={(e) => {
+                          const nextPid = Number(e.target.value);
+                          setSelectedProdId(nextPid);
+                          setStockPage(1);
+                          fetchAdminStock({ productId: nextPid, page: 1 });
+                        }}
                         className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                       >
                         {products.map((p) => (
@@ -1341,6 +1347,13 @@ export const AdminPage: React.FC = () => {
                             onChange={(e) => {
                               const file = e.target.files?.[0];
                               if (!file) return;
+                              if (file.size > 10 * 1024 * 1024) {
+                                const msg = 'Ảnh vượt quá giới hạn 10MB, vui lòng chọn ảnh nhỏ hơn.';
+                                setStockNotice({ type: 'error', text: msg });
+                                pushToast('error', msg);
+                                e.target.value = '';
+                                return;
+                              }
                               if (pendingAccFile) URL.revokeObjectURL(pendingAccFile.previewUrl);
                               const previewUrl = URL.createObjectURL(file);
                               setPendingAccFile({ file, previewUrl });
@@ -1387,12 +1400,18 @@ export const AdminPage: React.FC = () => {
                     </div>
                   </div>
                   {stockNotice && (
-                    <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center justify-between gap-2">
-                      <span>{stockNotice}</span>
+                    <div
+                      className={`p-2.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 ${
+                        stockNotice.type === 'error'
+                          ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300'
+                          : 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
+                      }`}
+                    >
+                      <span>{stockNotice.text}</span>
                       <button
                         type="button"
-                        onClick={() => setStockNotice('')}
-                        className="text-emerald-600 hover:text-emerald-800 cursor-pointer"
+                        onClick={() => setStockNotice(null)}
+                        className="opacity-70 hover:opacity-100 cursor-pointer"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -1403,13 +1422,34 @@ export const AdminPage: React.FC = () => {
                     disabled={uploadingImg || submittingStock}
                     onClick={async () => {
                       const pid = selectedProdId || products[0]?.id;
-                      if (!pid) return;
+                      if (!pid) {
+                        const msg = 'Chưa có danh mục sản phẩm hợp lệ, vui lòng tải lại trang.';
+                        setStockNotice({ type: 'error', text: msg });
+                        pushToast('error', msg);
+                        return;
+                      }
+                      if (!singleAcc.credentials.trim() || !singleAcc.credentials.includes('|')) {
+                        const msg = 'Vui lòng nhập tài khoản đúng định dạng: tài khoản|mật khẩu';
+                        setStockNotice({ type: 'error', text: msg });
+                        pushToast('error', msg);
+                        return;
+                      }
+                      if (!Number.isFinite(Number(singleAcc.price)) || Number(singleAcc.price) <= 0) {
+                        const msg = 'Vui lòng nhập Giá (VNĐ) lớn hơn 0 trước khi đăng.';
+                        setStockNotice({ type: 'error', text: msg });
+                        pushToast('error', msg);
+                        return;
+                      }
                       setSubmittingStock(true);
+                      setStockNotice(null);
                       try {
                         let finalImg = singleAcc.previewImage;
                         if (pendingAccFile) {
                           const uploadedUrl = await uploadImageFile(pendingAccFile.file);
-                          if (!uploadedUrl) return;
+                          if (!uploadedUrl) {
+                            setStockNotice({ type: 'error', text: 'Tải ảnh lên thất bại, vui lòng thử lại hoặc chọn ảnh khác.' });
+                            return;
+                          }
                           finalImg = uploadedUrl;
                         }
                         const res = await apiFetch<{ id: number; itemCode: string }>('/api/admin/stock/create', {
@@ -1418,11 +1458,13 @@ export const AdminPage: React.FC = () => {
                         });
                         const msg = `Đã tải acc #${res.itemCode} lên kho thành công!`;
                         resetStockForm();
-                        setStockNotice(msg);
+                        setStockNotice({ type: 'success', text: msg });
                         pushToast('success', msg);
                         await loadTab('stock');
                       } catch (err) {
-                        pushToast('error', err instanceof Error ? err.message : 'Lỗi thêm tài khoản vào kho.');
+                        const msg = err instanceof Error ? err.message : 'Lỗi thêm tài khoản vào kho.';
+                        setStockNotice({ type: 'error', text: msg });
+                        pushToast('error', msg);
                       } finally {
                         setSubmittingStock(false);
                       }
@@ -1453,20 +1495,45 @@ export const AdminPage: React.FC = () => {
                     disabled={uploadingImg || submittingStock}
                     onClick={async () => {
                       const pid = selectedProdId || products[0]?.id;
-                      if (!pid) return;
+                      if (!pid) {
+                        const msg = 'Chưa có danh mục sản phẩm hợp lệ, vui lòng tải lại trang.';
+                        setStockNotice({ type: 'error', text: msg });
+                        pushToast('error', msg);
+                        return;
+                      }
+                      const validLines = bulkLines
+                        .split(/\r?\n/)
+                        .map((l) => l.trim())
+                        .filter((l) => l.includes('|'));
+                      if (!validLines.length) {
+                        const msg = 'Vui lòng nhập ít nhất 1 dòng tài khoản|mật khẩu hợp lệ ở ô bên trên.';
+                        setStockNotice({ type: 'error', text: msg });
+                        pushToast('error', msg);
+                        return;
+                      }
+                      if (!Number.isFinite(Number(singleAcc.price)) || Number(singleAcc.price) <= 0) {
+                        const msg = 'Vui lòng nhập Giá (VNĐ) ở cột bên trái lớn hơn 0 trước khi nhập hàng loạt.';
+                        setStockNotice({ type: 'error', text: msg });
+                        pushToast('error', msg);
+                        return;
+                      }
                       setSubmittingStock(true);
+                      setStockNotice(null);
                       try {
                         let finalImg = singleAcc.previewImage;
                         if (pendingAccFile) {
                           const uploadedUrl = await uploadImageFile(pendingAccFile.file);
-                          if (!uploadedUrl) return;
+                          if (!uploadedUrl) {
+                            setStockNotice({ type: 'error', text: 'Tải ảnh lên thất bại, vui lòng thử lại hoặc chọn ảnh khác.' });
+                            return;
+                          }
                           finalImg = uploadedUrl;
                         }
                         const res = await apiFetch<{ count: number }>('/api/admin/stock/bulk', {
                           method: 'POST',
                           body: JSON.stringify({
                             productId: pid,
-                            lines: bulkLines,
+                            lines: validLines.join('\n'),
                             accountType: singleAcc.accountType,
                             price: singleAcc.price,
                             previewImage: finalImg,
@@ -1475,11 +1542,13 @@ export const AdminPage: React.FC = () => {
                         });
                         const msg = `Đã tải lên thành công ${res.count} tài khoản vào kho!`;
                         resetStockForm();
-                        setStockNotice(msg);
+                        setStockNotice({ type: 'success', text: msg });
                         pushToast('success', msg);
                         await loadTab('stock');
                       } catch (err) {
-                        pushToast('error', err instanceof Error ? err.message : 'Lỗi nhập kho hàng loạt.');
+                        const msg = err instanceof Error ? err.message : 'Lỗi nhập kho hàng loạt.';
+                        setStockNotice({ type: 'error', text: msg });
+                        pushToast('error', msg);
                       } finally {
                         setSubmittingStock(false);
                       }

@@ -25,9 +25,6 @@ import {
   MessageCircle,
   PanelLeftClose,
   PanelLeftOpen,
-  CheckCircle2,
-  AlertCircle,
-  Info,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { formatVnd } from '../lib/api';
@@ -117,7 +114,6 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     openAuthModal,
     themeConfig,
     updateThemeConfig,
-    toasts,
     logout,
     pushToast,
   } = useApp();
@@ -317,31 +313,6 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           <div className="pace-bar-inner" />
         </div>
       )}
-
-      {/* Toast Stack */}
-      <div className="fixed top-4 right-4 z-[60] space-y-2 max-w-sm w-full pointer-events-none px-2">
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            className={`pointer-events-auto flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-xl border text-sm font-body font-medium backdrop-blur-md transition-all ${
-              t.type === 'success'
-                ? 'bg-emerald-50/95 dark:bg-emerald-950/95 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200'
-                : t.type === 'error'
-                ? 'bg-red-50/95 dark:bg-red-950/95 border-red-300 dark:border-red-700 text-red-800 dark:text-red-200'
-                : 'bg-white/95 dark:bg-slate-800/95 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100'
-            }`}
-          >
-            {t.type === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-500" />
-            ) : t.type === 'error' ? (
-              <AlertCircle className="w-4 h-4 shrink-0 text-red-500" />
-            ) : (
-              <Info className="w-4 h-4 shrink-0 text-blue-500" />
-            )}
-            <span>{t.text}</span>
-          </div>
-        ))}
-      </div>
 
       {/* Main Layout Shell */}
       <div className="flex flex-1">
